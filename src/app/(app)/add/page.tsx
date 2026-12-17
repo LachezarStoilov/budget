@@ -17,6 +17,9 @@ import {
   ArrowRightLeft,
   Split,
   Trash2,
+  Camera,
+  Loader2,
+  Wand2,
 } from 'lucide-react';
 import { createClient } from '@/lib/supabase/client';
 import { Account, Category, NoteSuggestion, Tag, fmtEur } from '@/lib/types';
@@ -48,6 +51,7 @@ export default function AddTransactionPage() {
   const router = useRouter();
   const supabase = useMemo(() => createClient(), []);
   const splitCounterRef = useRef(3);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const [householdId, setHouseholdId] = useState<string>('');
   const [txType, setTxType] = useState<'expense' | 'income' | 'transfer'>('expense');
@@ -63,7 +67,12 @@ export default function AddTransactionPage() {
   const [isRefund, setIsRefund] = useState(false);
   const [occurredAt, setOccurredAt] = useState('');
 
-  // Transaction Split състояние
+  // AI Quick-Add & Receipt Scanner състояние
+  const [aiInput, setAiInput] = useState('');
+  const [aiLoading, setAiLoading] = useState(false);
+  const [aiBanner, setAiBanner] = useState<string | null>(null);
+
+  // Split състояние
   const [isSplit, setIsSplit] = useState(false);
   const [splitRows, setSplitRows] = useState<SplitRow[]>([
     { key: 's-1', categoryId: '', amount: '', note: '' },
@@ -117,7 +126,6 @@ export default function AddTransactionPage() {
     [categories, parentCatId]
   );
 
-  // Плосък списък с категории за Split падащите менюта
   const selectableSplitCategories = useMemo(() => {
     const res: { id: string; label: string }[] = [];
     for (const p of parentCategories) {
@@ -144,6 +152,91 @@ export default function AddTransactionPage() {
   const parsedReceiptTotal = parseFloat(amount.replace(',', '.')) || 0;
   const splitAllocated = splitRows.reduce((s, r) => s + (parseFloat(r.amount.replace(',', '.')) || 0), 0);
   const splitRemaining = Math.round((parsedReceiptTotal - splitAllocated) * 100) / 100;
+
+  // Изпращане на текст или снимка към Gemini AI
+  async function runAiParse(payload: { text?: string; imageBase64?: string; mimeType?: string }) {
+    setAiLoading(true);
+    setErrorMsg(null);
+    setAiBanner(null);
+
+    try {
+      const catContext = categories.map((c) => {
+        const p = c.parent_id ? catById.get(c.parent_id) : null;
+        return { id: c.id, name: p ? `${p.name} > ${c.name}` : c.name, type: c.type };
+      });
+      const historyHints = suggestions.slice(0, 40).map((s) => ({
+        note: s.note,
+        category_id: s.category_id,
+      }));
+
+      const res = await fetch('/api/ai/parse-receipt', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          ...payload,
+          categories: catContext,
+          accounts: accounts.map((a) => ({ id: a.id, name: a.name })),
+          tags: tags.map((t) => ({ id: t.id, name: t.name })),
+          historyHints,
+        }),
+      });
+
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'AI не успя да разпознае записа.');
+
+      if (data.type === 'income' || data.type === 'expense') setTxType(data.type);
+      if (data.total_eur) setAmount(String(Number(data.total_eur).toFixed(2)));
+      if (data.merchant_or_note) setNote(data.merchant_or_note);
+      if (data.account_id && accounts.some((a) => a.id === data.account_id)) {
+        setAccountId(data.account_id);
+      }
+      if (data.occurred_at && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(data.occurred_at)) {
+        setOccurredAt(data.occurred_at.slice(0, 16));
+      }
+      if (Array.isArray(data.tag_ids) && data.tag_ids.length > 0) {
+        const validTagIds = data.tag_ids.filter((id: string) => tags.some((t) => t.id === id));
+        if (validTagIds.length > 0) setSelectedTags(validTagIds);
+      }
+
+      // Auto-Split, ако AI е върнал 2+ категории
+      if (Array.isArray(data.splits) && data.splits.length >= 2) {
+        setIsSplit(true);
+        setSplitRows(
+          data.splits.map((sp: { category_id?: string; amount_eur?: number; note?: string }) => ({
+            key: `s-${splitCounterRef.current++}`,
+            categoryId: sp.category_id && catById.has(sp.category_id) ? sp.category_id : '',
+            amount: sp.amount_eur != null ? Number(sp.amount_eur).toFixed(2) : '',
+            note: sp.note ?? '',
+          }))
+        );
+      } else if (data.category_id && catById.has(data.category_id)) {
+        setIsSplit(false);
+        const cat = catById.get(data.category_id)!;
+        setParentCatId(cat.parent_id ?? cat.id);
+        setCategoryId(cat.id);
+      }
+
+      setAiBanner(data.confidence_note || 'AI попълни формата — провери и натисни Запази.');
+      setAiInput('');
+    } catch (e) {
+      setErrorMsg(e instanceof Error ? e.message : 'Грешка при AI разпознаване.');
+    } finally {
+      setAiLoading(false);
+    }
+  }
+
+  function handleReceiptFile(e: React.ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      const dataUrl = String(reader.result ?? '');
+      const base64 = dataUrl.includes(',') ? dataUrl.split(',')[1] : dataUrl;
+      runAiParse({ imageBase64: base64, mimeType: file.type || 'image/jpeg' });
+    };
+    reader.readAsDataURL(file);
+    e.target.value = '';
+  }
 
   function applySuggestion(s: NoteSuggestion) {
     setNote(s.note);
@@ -213,13 +306,9 @@ export default function AddTransactionPage() {
     const { data: userRes } = await supabase.auth.getUser();
     const userId = userRes.user?.id ?? null;
 
-    // РЕЖИМ SPLIT (2+ КАТЕГОРИИ В ЕДНА ПОКУПКА)
     if (isSplit && txType !== 'transfer') {
       const validRows = splitRows
-        .map((r) => ({
-          ...r,
-          val: parseFloat(r.amount.replace(',', '.')),
-        }))
+        .map((r) => ({ ...r, val: parseFloat(r.amount.replace(',', '.')) }))
         .filter((r) => r.val > 0 || r.categoryId);
 
       if (validRows.length < 2) {
@@ -287,6 +376,7 @@ export default function AddTransactionPage() {
         setAmount('');
         setNote('');
         setIsRefund(false);
+        setAiBanner(null);
         setSplitRows([
           { key: `s-${splitCounterRef.current++}`, categoryId: '', amount: '', note: '' },
           { key: `s-${splitCounterRef.current++}`, categoryId: '', amount: '', note: '' },
@@ -301,7 +391,6 @@ export default function AddTransactionPage() {
       return;
     }
 
-    // СТАНДАРТЕН ЕДИНИЧЕН ЗАПИС
     const parsed = parseFloat(amount.replace(',', '.'));
     if (!parsed || parsed <= 0) {
       setErrorMsg('Въведи валидна сума по-голяма от 0.');
@@ -353,6 +442,7 @@ export default function AddTransactionPage() {
       setAmount('');
       setNote('');
       setIsRefund(false);
+      setAiBanner(null);
       setOccurredAt(getLocalDateTimeValue());
       setSavedToast(true);
       setTimeout(() => setSavedToast(false), 2500);
@@ -369,7 +459,7 @@ export default function AddTransactionPage() {
   }
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-5">
       {/* HEADER */}
       <div className="flex items-center justify-between">
         <div className="flex items-center gap-3">
@@ -381,7 +471,7 @@ export default function AddTransactionPage() {
           </Link>
           <div>
             <h1 className="text-2xl font-bold tracking-tight text-white">Нова транзакция</h1>
-            <p className="text-xs text-zinc-400">Бърз запис в EUR, Split по категории и проекти</p>
+            <p className="text-xs text-zinc-400">AI скенер на бележки, Split и умни подсказки</p>
           </div>
         </div>
 
@@ -389,6 +479,63 @@ export default function AddTransactionPage() {
           <div className="flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 text-xs font-medium">
             <Check className="w-3.5 h-3.5" /> Записано!
           </div>
+        )}
+      </div>
+
+      {/* AI QUICK-ADD & RECEIPT SCANNER (OCR + AUTO-SPLIT) */}
+      <div className="rounded-3xl bg-gradient-to-r from-violet-500/[0.1] via-[#111524] to-emerald-500/[0.08] border border-violet-400/25 p-4 space-y-2.5">
+        <div className="flex items-center gap-2">
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept="image/*"
+            capture="environment"
+            onChange={handleReceiptFile}
+            className="hidden"
+          />
+
+          <button
+            type="button"
+            disabled={aiLoading}
+            onClick={() => fileInputRef.current?.click()}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-2xl bg-violet-500 hover:bg-violet-400 text-white text-xs font-bold shrink-0 disabled:opacity-50 transition"
+            title="Снимай или качи касова бележка"
+          >
+            {aiLoading ? <Loader2 className="w-4 h-4 animate-spin" /> : <Camera className="w-4 h-4" />}
+            <span>Бележка</span>
+          </button>
+
+          <input
+            type="text"
+            placeholder='Или опиши: "DM 85€: 40 храна, 30 деца, 15 дома" или "Лидл 48.50 карта Лъчо"...'
+            value={aiInput}
+            onChange={(e) => setAiInput(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') {
+                e.preventDefault();
+                if (aiInput.trim()) runAiParse({ text: aiInput.trim() });
+              }
+            }}
+            disabled={aiLoading}
+            className="flex-1 rounded-2xl bg-black/35 border border-white/[0.1] px-3.5 py-2.5 text-xs sm:text-sm text-white placeholder:text-zinc-500 outline-none focus:border-violet-400"
+          />
+
+          <button
+            type="button"
+            disabled={aiLoading || !aiInput.trim()}
+            onClick={() => runAiParse({ text: aiInput.trim() })}
+            className="inline-flex items-center gap-1 px-3.5 py-2.5 rounded-2xl bg-white/[0.08] hover:bg-white/[0.15] text-white text-xs font-semibold shrink-0 disabled:opacity-40 transition"
+          >
+            <Wand2 className="w-3.5 h-3.5 text-emerald-400" />
+            <span className="hidden sm:inline">AI Попълни</span>
+          </button>
+        </div>
+
+        {aiBanner && (
+          <p className="text-xs text-emerald-300 flex items-center gap-1.5 pl-1">
+            <Sparkles className="w-3.5 h-3.5 shrink-0" />
+            {aiBanner}
+          </p>
         )}
       </div>
 
@@ -448,7 +595,6 @@ export default function AddTransactionPage() {
               />
             </div>
 
-            {/* Бележка + Autocomplete */}
             <div className="relative">
               <div className="relative">
                 <Sparkles className="w-4 h-4 text-emerald-400/70 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
@@ -495,7 +641,6 @@ export default function AddTransactionPage() {
             </div>
           </div>
 
-          {/* КАТЕГОРИИ ИЛИ TRANSACTION SPLIT */}
           {txType !== 'transfer' && (
             <div className="rounded-3xl bg-white/[0.03] border border-white/[0.07] p-6 space-y-4">
               <div className="flex items-center justify-between gap-2 flex-wrap">
@@ -521,7 +666,6 @@ export default function AddTransactionPage() {
 
               {isSplit ? (
                 <div className="space-y-3">
-                  {/* Лента за статус на разпределянето */}
                   <div className="flex items-center justify-between text-xs rounded-2xl bg-white/[0.03] border border-white/[0.06] px-3.5 py-2.5">
                     <span className="text-zinc-400">
                       Разпределени: <strong className="text-white tabular-nums">{fmtEur(splitAllocated)}</strong>
@@ -586,7 +730,7 @@ export default function AddTransactionPage() {
                       <div className="flex items-center gap-2">
                         <input
                           type="text"
-                          placeholder="Подбележка за този ред (по избор, напр. Памперси)"
+                          placeholder="Подбележка (по избор, напр. Памперси)"
                           value={row.note}
                           onChange={(e) => updateSplitRow(row.key, { note: e.target.value })}
                           className="flex-1 rounded-xl bg-white/[0.03] border border-white/[0.06] px-2.5 py-1.5 text-[11px] text-zinc-200 outline-none"
@@ -670,7 +814,7 @@ export default function AddTransactionPage() {
           )}
         </div>
 
-        {/* ДЯСНА КОЛОНА: СМЕТКИ, ТАГОВЕ, ДАТА И БУТОНИ */}
+        {/* ДЯСНА КОЛОНА */}
         <div className="lg:col-span-5 space-y-5">
           <div className="rounded-3xl bg-white/[0.03] border border-white/[0.07] p-6 space-y-4">
             <h2 className="text-sm font-semibold text-white">

@@ -11,6 +11,7 @@ import {
   Wallet,
   TrendingUp,
   FolderKanban,
+  BarChart3,
 } from 'lucide-react';
 import { createClient } from '@/lib/supabase/client';
 
@@ -19,6 +20,7 @@ const navItems = [
   { href: '/transactions', label: 'История', icon: ReceiptText },
   { href: '/projects', label: 'Проекти', icon: FolderKanban },
   { href: '/cashflow', label: 'Cash Flow', icon: TrendingUp },
+  { href: '/analytics', label: 'Анализи', icon: BarChart3 },
   { href: '/settings', label: 'Настройки', icon: SlidersHorizontal },
 ];
 
@@ -37,7 +39,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
     <div className="min-h-screen bg-[#07080d] text-zinc-100 relative overflow-x-hidden">
       <div className="pointer-events-none fixed inset-x-0 -top-40 h-96 bg-[radial-gradient(ellipse_at_top,_rgba(16,185,129,0.12),_transparent_65%)]" />
 
-      {/* MOBILE TOP BAR (Лого + Настройки) */}
+      {/* MOBILE TOP BAR (Лого + Анализи + Настройки + Изход) */}
       <header className="md:hidden sticky top-0 z-40 bg-[#07080d]/85 backdrop-blur-xl border-b border-white/[0.06] px-4 py-3 flex items-center justify-between">
         <Link href="/" className="flex items-center gap-2.5">
           <div className="w-8 h-8 rounded-xl bg-gradient-to-br from-emerald-400 to-teal-600 flex items-center justify-center">
@@ -46,6 +48,17 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
           <span className="font-bold text-sm text-white">BudgetFlow</span>
         </Link>
         <div className="flex items-center gap-1.5">
+          <Link
+            href="/analytics"
+            aria-label="Анализи"
+            className={`p-2 rounded-xl border transition ${
+              pathname === '/analytics'
+                ? 'bg-emerald-500/15 border-emerald-400/40 text-emerald-300'
+                : 'bg-white/[0.04] border-white/[0.08] text-zinc-400'
+            }`}
+          >
+            <BarChart3 className="w-4 h-4" />
+          </Link>
           <Link
             href="/settings"
             aria-label="Настройки"

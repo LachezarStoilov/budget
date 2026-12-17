@@ -49,6 +49,7 @@ import {
 } from '@/lib/types';
 import PlanVsReality, { HistTxSimple } from '@/components/cashflow/PlanVsReality';
 import SavingsGoalsPanel from '@/components/cashflow/SavingsGoalsPanel';
+import AiCashflowCopilot, { CopilotAction } from '@/components/cashflow/AiCashflowCopilot';
 
 const BG_MONTHS_SHORT = ['Яну', 'Фев', 'Мар', 'Апр', 'Май', 'Юни', 'Юли', 'Авг', 'Сеп', 'Окт', 'Ное', 'Дек'];
 
@@ -82,7 +83,7 @@ export default function CashFlowPage() {
   const [today, setToday] = useState<Date | null>(null);
 
   const [horizon, setHorizon] = useState<3 | 6 | 12>(6);
-  const [activeTab, setActiveTab] = useState<'plan' | 'schedule' | 'projects' | 'goals' | 'closures'>('plan');
+  const [activeTab, setActiveTab] = useState<'plan' | 'schedule' | 'projects' | 'goals' | 'closures'>('schedule');
 
   const [householdId, setHouseholdId] = useState('');
   const [variableOverride, setVariableOverride] = useState<number | null>(null);
@@ -107,11 +108,12 @@ export default function CashFlowPage() {
   const [toast, setToast] = useState<string | null>(null);
   const [reloadKey, setReloadKey] = useState(0);
 
-  // Форма: Ново правило / Кредит с падеж и срок до
+  // Форма: Ново правило / Кредит с опция "Вече е минало за този месец"
   const [rName, setRName] = useState('');
   const [rType, setRType] = useState<'expense' | 'income'>('expense');
   const [rAmount, setRAmount] = useState('');
   const [rDay, setRDay] = useState('15');
+  const [rAlreadyPassed, setRAlreadyPassed] = useState(false);
   const [rEndDate, setREndDate] = useState('');
   const [rAccountId, setRAccountId] = useState('');
   const [rCategoryId, setRCategoryId] = useState('');
@@ -119,7 +121,7 @@ export default function CashFlowPage() {
   const [rTotalInst, setRTotalInst] = useState('');
   const [rPaidInst, setRPaidInst] = useState('0');
 
-  // Форма: Еднократно планирано събитие
+  // Форма: Еднократно събитие
   const [pMonth, setPMonth] = useState('');
   const [pTitle, setPTitle] = useState('');
   const [pType, setPType] = useState<'expense' | 'income'>('expense');
@@ -139,6 +141,7 @@ export default function CashFlowPage() {
     setToday(now);
     setPMonth(toYearMonth(addMonths(now, 1)));
     setCloseTargetYm(toYearMonth(now));
+    setRAlreadyPassed(15 < now.getDate());
   }, []);
 
   useEffect(() => {
@@ -219,7 +222,7 @@ export default function CashFlowPage() {
       if (closAccRes.data) setClosureAccounts(closAccRes.data as MonthlyClosureAccount[]);
       if (txRes.data) setHistTxs(txRes.data as unknown as HistTx[]);
 
-      // 1. Авто-генериране на липсващи recurring_occurrences за следващите 12 месеца
+      // Авто-генериране на липсващи падежи за следващите 12 месеца
       if (hhId && loadedRules.length > 0) {
         const existingSet = new Set(loadedOccs.map((o) => `${o.recurring_rule_id}|${o.year_month}`));
         const toInsert: Record<string, unknown>[] = [];
@@ -239,14 +242,14 @@ export default function CashFlowPage() {
 
             const key = `${r.id}|${ym}`;
             if (!existingSet.has(key)) {
-              const alreadyPaidLegacy = i === 0 && r.last_paid_month === ym;
+              const alreadyPaid = i === 0 && r.last_paid_month === ym;
               toInsert.push({
                 household_id: hhId,
                 recurring_rule_id: r.id,
                 due_date: dueDate,
                 year_month: ym,
                 expected_amount: Number(r.amount_eur),
-                status: alreadyPaidLegacy ? 'paid' : 'scheduled',
+                status: alreadyPaid ? 'paid' : 'scheduled',
               });
             }
             if (rem !== null) rem--;
@@ -268,7 +271,7 @@ export default function CashFlowPage() {
       }
       if (active) setOccurrences(loadedOccs);
 
-      // 2. Изчисляване на реално похарченото по активните проекти (за оставащия бюджет в Cash Flow)
+      // Похарченото по активни проекти
       const activeProjectIds = loadedTags.filter((t) => t.is_project && t.status !== 'completed').map((t) => t.id);
       if (activeProjectIds.length > 0) {
         const { data: links } = await supabase
@@ -307,7 +310,7 @@ export default function CashFlowPage() {
 
   function notify(msg: string) {
     setToast(msg);
-    setTimeout(() => setToast(null), 3000);
+    setTimeout(() => setToast(null), 3200);
   }
 
   const catById = useMemo(() => new Map(categories.map((c) => [c.id, c])), [categories]);
@@ -328,7 +331,6 @@ export default function CashFlowPage() {
     [tags]
   );
 
-  // Категории, покрити от активни фиксирани правила
   const fixedCatIds = useMemo(() => {
     const s = new Set<string>();
     for (const r of rules) {
@@ -341,7 +343,6 @@ export default function CashFlowPage() {
     return s;
   }, [rules, catById]);
 
-  // Автоматична база за променливи разходи (или от зададените лимити за нефиксираните категории)
   const variableStats = useMemo(() => {
     if (!today) return { autoAvg: 0, limitsBase: 0, currentMonthSpent: 0 };
 
@@ -376,7 +377,6 @@ export default function CashFlowPage() {
     const sumPrev3 = Array.from(monthlyTotals.values()).reduce((s, v) => s + v, 0);
     const autoAvg = Math.max(0, Math.round(sumPrev3 / Math.max(1, monthlyTotals.size)));
 
-    // Сбор на зададените лимити за нефиксирани категории (ако потребителят ги е настроил)
     let limitsBase = 0;
     for (const b of budgets) {
       if (b.year_month !== 'DEFAULT') continue;
@@ -395,18 +395,16 @@ export default function CashFlowPage() {
   const effectiveVariableMonthly =
     variableOverride ?? (variableStats.limitsBase > 0 ? variableStats.limitsBase : variableStats.autoAvg);
 
-  // Събиране на всички проектни плащания по месеци (без двойно броене)
+  // Проекти в Cash Flow: влизат или ако главната чавка е включена, ИЛИ ако проектът има разписани пера с чавка CF
   const projectCashflowEntries = useMemo(() => {
     const entries: { ym: string; label: string; amount: number; projectId: string }[] = [];
 
     for (const proj of projects) {
-      if (!proj.include_in_cashflow) continue;
-
       const itemsForProj = projectItems.filter(
         (it) => it.tag_id === proj.id && it.include_in_cashflow !== false && it.planned_month
       );
 
-      if (itemsForProj.length > 0) {
+      if (itemsForProj.length > 0 && proj.include_in_cashflow) {
         for (const it of itemsForProj) {
           entries.push({
             ym: it.planned_month!,
@@ -415,7 +413,7 @@ export default function CashFlowPage() {
             projectId: proj.id,
           });
         }
-      } else if (proj.cashflow_month && proj.budget_eur != null) {
+      } else if (proj.include_in_cashflow && proj.cashflow_month && proj.budget_eur != null) {
         const spent = projectSpentMap[proj.id] ?? 0;
         const remaining = Math.max(0, Math.round((Number(proj.budget_eur) - spent) * 100) / 100);
         if (remaining > 0) {
@@ -431,7 +429,6 @@ export default function CashFlowPage() {
     return entries;
   }, [projects, projectItems, projectSpentMap]);
 
-  // ДВИГАТЕЛ НА CASH FLOW 2.0 ПРОГНОЗАТА (3 / 6 / 12 МЕСЕЦА)
   const projection = useMemo(() => {
     if (!today) return [];
 
@@ -452,7 +449,6 @@ export default function CashFlowPage() {
 
     let runningBalance = totalCurrentBalance;
 
-    // Изчисляваме последния scheduled месец за всеки краен кредит
     const lastScheduledYmByRule = new Map<string, string>();
     for (const occ of occurrences) {
       if (occ.status !== 'scheduled') continue;
@@ -474,7 +470,6 @@ export default function CashFlowPage() {
       const finishingLoans: string[] = [];
       const badges: string[] = [];
 
-      // 1. От реалния график recurring_occurrences (само scheduled!)
       for (const occ of occurrences) {
         if (occ.year_month !== ym || occ.status !== 'scheduled') continue;
         const rule = ruleById.get(occ.recurring_rule_id);
@@ -488,14 +483,12 @@ export default function CashFlowPage() {
         }
       }
 
-      // 2. Проекти с падеж
       for (const pe of projectCashflowEntries) {
         if (pe.ym !== ym) continue;
         projectsAndPlans += pe.amount;
         badges.push(pe.label);
       }
 
-      // 3. Еднократни планирани събития
       for (const p of plans) {
         if (p.year_month !== ym) continue;
         if (p.type === 'income') {
@@ -507,7 +500,6 @@ export default function CashFlowPage() {
         }
       }
 
-      // 4. Променливи разходи
       const variableExpense = isCurrent
         ? Math.max(0, effectiveVariableMonthly - variableStats.currentMonthSpent)
         : effectiveVariableMonthly;
@@ -557,6 +549,101 @@ export default function CashFlowPage() {
 
   const endPoint = projection.length > 0 ? projection[projection.length - 1] : null;
 
+  // Контекст за AI Cash Flow Copilot
+  const copilotContext = useMemo(
+    () => ({
+      today: today ? today.toISOString().slice(0, 10) : '',
+      currentYm,
+      totalCurrentBalance: Math.round(totalCurrentBalance),
+      effectiveVariableMonthly,
+      categories: categories.map((c) => ({ id: c.id, name: c.name, type: c.type })),
+      accounts: accounts.map((a) => ({ id: a.id, name: a.name, balance: Number(a.current_balance ?? 0) })),
+      activeRules: rules.filter((r) => r.is_active).map((r) => ({
+        name: r.name,
+        type: r.type,
+        amount_eur: Number(r.amount_eur),
+        day_of_month: r.day_of_month,
+        total_installments: r.total_installments,
+        paid_installments: r.paid_installments,
+      })),
+      projects: projects.map((p) => ({
+        name: p.name,
+        budget_eur: p.budget_eur,
+        include_in_cashflow: p.include_in_cashflow,
+        cashflow_month: p.cashflow_month,
+      })),
+      forecast: projection.map((row) => ({
+        ym: row.ym,
+        opening: row.opening,
+        income: row.income,
+        fixed: row.fixedExpense,
+        projectsAndPlans: row.projectsAndPlans,
+        variable: row.variableExpense,
+        closing: row.closing,
+      })),
+    }),
+    [today, currentYm, totalCurrentBalance, effectiveVariableMonthly, categories, accounts, rules, projects, projection]
+  );
+
+  async function handleExecuteCopilotActions(actions: CopilotAction[]) {
+    if (!householdId) return;
+    for (const a of actions) {
+      if (a.kind === 'add_plan') {
+        await supabase.from('cashflow_plans').insert({
+          household_id: householdId,
+          year_month: a.year_month,
+          title: a.title,
+          type: a.type,
+          amount_eur: a.amount_eur,
+          category_id: a.category_id ?? null,
+          is_one_off: true,
+        });
+      } else if (a.kind === 'add_rule') {
+        await supabase.from('recurring_rules').insert({
+          household_id: householdId,
+          name: a.name,
+          type: a.type,
+          amount_eur: a.amount_eur,
+          day_of_month: Math.min(31, Math.max(1, a.day_of_month || 1)),
+          total_installments: a.total_installments ?? null,
+          paid_installments: a.paid_installments ?? 0,
+          start_date: (today ?? new Date()).toISOString().slice(0, 10),
+          end_date: a.end_date ?? null,
+          category_id: a.category_id ?? null,
+          account_id: a.account_id ?? accounts[0]?.id ?? null,
+          last_paid_month: a.already_passed_this_month ? currentYm : null,
+          is_active: true,
+        });
+      } else if (a.kind === 'set_variable_budget') {
+        await supabase
+          .from('households')
+          .update({ monthly_variable_budget: a.amount_eur })
+          .eq('id', householdId);
+        setVariableOverride(a.amount_eur);
+        setVariableInput(String(a.amount_eur));
+      } else if (a.kind === 'create_project') {
+        const clean = a.name.trim().replace(/^#/, '');
+        await supabase.from('tags').upsert(
+          {
+            household_id: householdId,
+            name: clean,
+            tag_type: a.tag_type ?? 'trip',
+            color: '#8b5cf6',
+            is_active: true,
+            is_project: true,
+            budget_eur: a.budget_eur,
+            include_in_cashflow: true,
+            cashflow_month: a.cashflow_month,
+            status: 'active',
+          },
+          { onConflict: 'household_id,name' }
+        );
+      }
+    }
+    notify(`Приложени са ${actions.length} AI действия в Cash Flow!`);
+    setReloadKey((k) => k + 1);
+  }
+
   async function handleSaveVariableBudget(e: React.FormEvent) {
     e.preventDefault();
     if (!householdId) return;
@@ -594,6 +681,7 @@ export default function CashFlowPage() {
       paid_installments: paidInst,
       start_date: (today ?? new Date()).toISOString().slice(0, 10),
       end_date: rEndDate || null,
+      last_paid_month: rAlreadyPassed ? currentYm : null,
       is_active: totalInst ? paidInst < totalInst : true,
     });
 
@@ -605,11 +693,14 @@ export default function CashFlowPage() {
     setRHasInstallments(false);
     setRTotalInst('');
     setRPaidInst('0');
-    notify('Правилото е добавено и графикът е генериран.');
+    notify(
+      rAlreadyPassed
+        ? 'Правилото е добавено (маркирано като минало за този месец).'
+        : 'Правилото е добавено и графикът е генериран.'
+    );
     setReloadKey((k) => k + 1);
   }
 
-  // Плащане на конкретен падеж от графика recurring_occurrences
   async function handlePayOccurrence(occ: RecurringOccurrence) {
     const rule = ruleById.get(occ.recurring_rule_id);
     if (!rule || !householdId) return;
@@ -621,7 +712,7 @@ export default function CashFlowPage() {
     const noteText =
       nextInst != null ? `${rule.name} ${nextInst}/${rule.total_installments}` : rule.name;
 
-    if (!confirm(`Да отчета ли "${noteText}" (${fmtEur(Number(occ.expected_amount))}) за падеж ${occ.due_date}?`)) {
+    if (!confirm(`Да запиша ли транзакция "${noteText}" (${fmtEur(Number(occ.expected_amount))})?`)) {
       return;
     }
 
@@ -656,14 +747,19 @@ export default function CashFlowPage() {
     }
     await supabase.from('recurring_rules').update(ruleUpdates).eq('id', rule.id);
 
-    notify(`Отчетено: ${noteText}`);
+    notify(`Записано и отчетено: ${noteText}`);
     setReloadKey((k) => k + 1);
   }
 
+  // Маркира като "вече е минало/отчетено в салдото" БЕЗ да създава нова транзакция
   async function handleSkipOccurrence(occ: RecurringOccurrence) {
     const nextStatus = occ.status === 'skipped' ? 'scheduled' : 'skipped';
     await supabase.from('recurring_occurrences').update({ status: nextStatus }).eq('id', occ.id);
-    notify(nextStatus === 'skipped' ? 'Падежът е пропуснат за този месец.' : 'Падежът е върнат в графика.');
+    notify(
+      nextStatus === 'skipped'
+        ? 'Отбелязано като минало (не се брои повторно този месец).'
+        : 'Върнато обратно в прогнозата за месеца.'
+    );
     setReloadKey((k) => k + 1);
   }
 
@@ -673,14 +769,16 @@ export default function CashFlowPage() {
   }
 
   async function handleDeleteRule(id: string) {
-    if (!confirm('Да изтрия ли правилото и бъдещия му график? Вече записаните транзакции остават.')) return;
+    if (!confirm('Да изтрия ли правилото и бъдещия му график?')) return;
     await supabase.from('recurring_rules').delete().eq('id', id);
     notify('Правилото е изтрито.');
     setReloadKey((k) => k + 1);
   }
 
   async function handleToggleProjectInCf(proj: Tag, include: boolean, month: string | null) {
-    const nextMonth = include ? month || proj.cashflow_month || toYearMonth(addMonths(today ?? new Date(), 1)) : proj.cashflow_month;
+    const nextMonth = include
+      ? month || proj.cashflow_month || toYearMonth(addMonths(today ?? new Date(), 1))
+      : proj.cashflow_month;
     await supabase
       .from('tags')
       .update({ include_in_cashflow: include, cashflow_month: nextMonth })
@@ -727,7 +825,6 @@ export default function CashFlowPage() {
     setShowCloseModal(true);
   }
 
-  // ПРИКЛЮЧВАНЕ НА МЕСЕЦА + СНИМКИ ПО ОТДЕЛНИ СМЕТКИ (monthly_closure_accounts)
   async function handleConfirmCloseMonth(e: React.FormEvent) {
     e.preventDefault();
     if (!householdId || !closeTargetYm) return;
@@ -835,7 +932,6 @@ export default function CashFlowPage() {
       return alert('Грешка при приключване: ' + (closeErr?.message ?? ''));
     }
 
-    // Записване на детайлните снимки по отделни сметки (monthly_closure_accounts)
     const prevAccMap = new Map<string, number>();
     if (prevClosure) {
       for (const ca of closureAccounts) {
@@ -858,7 +954,7 @@ export default function CashFlowPage() {
 
     setClosingMonth(false);
     setShowCloseModal(false);
-    notify(`Месец ${formatYearMonthBg(closeTargetYm)} е приключен (снимки по сметки са записани)!`);
+    notify(`Месец ${formatYearMonthBg(closeTargetYm)} е приключен!`);
     setReloadKey((k) => k + 1);
   }
 
@@ -906,7 +1002,7 @@ export default function CashFlowPage() {
             )}
           </div>
           <p className="text-sm text-zinc-400">
-            План vs. Реалност, график с падежи, проекти, цели и месечно приключване
+            AI Copilot, План vs. Реалност, график с падежи, проекти и цели
           </p>
         </div>
 
@@ -936,6 +1032,9 @@ export default function CashFlowPage() {
           </button>
         </div>
       </div>
+
+      {/* AI CASH FLOW COPILOT */}
+      <AiCashflowCopilot context={copilotContext} onExecuteActions={handleExecuteCopilotActions} />
 
       {/* KPI ЛЕНТА */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
@@ -1002,7 +1101,7 @@ export default function CashFlowPage() {
         </div>
       </div>
 
-      {/* ГРАФИКА И ТАБЛИЦА НА ПРОГНОЗАТА */}
+      {/* ГРАФИКА И ТАБЛИЦА */}
       <div className="rounded-3xl bg-white/[0.03] border border-white/[0.07] p-6 space-y-5">
         <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
           <div>
@@ -1011,7 +1110,7 @@ export default function CashFlowPage() {
               Крива на свободните средства (вкл. График + Проекти)
             </h2>
             <p className="text-xs text-zinc-400">
-              Всички активни проекти с чавка „CF“ и падежи влизат автоматично в точния си месец
+              Активните проекти с чавка „Включи в Cash Flow“ и падежите влизат автоматично в точния месец
             </p>
           </div>
 
@@ -1177,7 +1276,7 @@ export default function CashFlowPage() {
         </div>
       </div>
 
-      {/* 5 ТАБА НА CASH FLOW 2.0 */}
+      {/* 5 ТАБА */}
       <div className="space-y-4">
         <div className="flex items-center gap-2 flex-wrap">
           {(
@@ -1213,7 +1312,6 @@ export default function CashFlowPage() {
           ))}
         </div>
 
-        {/* ТАБ 1: ПЛАН VS. РЕАЛНОСТ + ЛИМИТИ */}
         {activeTab === 'plan' && (
           <PlanVsReality
             householdId={householdId}
@@ -1230,23 +1328,21 @@ export default function CashFlowPage() {
           />
         )}
 
-        {/* ТАБ 2: РЕАЛЕН ГРАФИК НА ПАДЕЖИТЕ + КРЕДИТИ */}
         {activeTab === 'schedule' && (
           <div className="space-y-5">
-            {/* Падежи за текущия месец */}
             <div className="rounded-3xl bg-white/[0.03] border border-white/[0.07] p-6 space-y-4">
               <div>
                 <h2 className="text-base font-semibold text-white">
                   График на падежите за <span className="capitalize text-emerald-400">{currentMonthLabel}</span>
                 </h2>
                 <p className="text-xs text-zinc-400">
-                  Отчети с 1 клик или пропусни за месеца (автоматично се отразява в прогнозата)
+                  Натисни <strong>„Минало е“</strong>, ако парите вече са в салдото (напр. получена заплата), или <strong>„Плати“</strong> за нов запис
                 </p>
               </div>
 
               {currentMonthOccurrences.length === 0 ? (
                 <p className="text-xs text-zinc-500 py-4">
-                  Няма генерирани падежи за този месец. Добави редовен приход/кредит отдолу.
+                  Няма генерирани падежи за този месец. Добави правило отдолу.
                 </p>
               ) : (
                 <div className="divide-y divide-white/[0.05]">
@@ -1272,12 +1368,12 @@ export default function CashFlowPage() {
                               <span className="text-sm font-semibold text-white">{rule.name}</span>
                               {isPaid && (
                                 <span className="inline-flex items-center gap-1 text-[10px] px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300">
-                                  <CheckCircle2 className="w-3 h-3" /> Платено
+                                  <CheckCircle2 className="w-3 h-3" /> Отчетено
                                 </span>
                               )}
                               {isSkipped && (
                                 <span className="text-[10px] px-2 py-0.5 rounded-full bg-zinc-700 text-zinc-300">
-                                  Пропуснато
+                                  Вече е минало
                                 </span>
                               )}
                             </div>
@@ -1291,9 +1387,9 @@ export default function CashFlowPage() {
                           </div>
                         </div>
 
-                        <div className="flex items-center gap-2.5 self-end sm:self-auto">
+                        <div className="flex items-center gap-2 self-end sm:self-auto">
                           <span
-                            className={`text-sm font-bold tabular-nums ${
+                            className={`text-sm font-bold tabular-nums mr-1 ${
                               rule.type === 'income' ? 'text-emerald-400' : 'text-white'
                             }`}
                           >
@@ -1307,17 +1403,17 @@ export default function CashFlowPage() {
                               onClick={() => handlePayOccurrence(occ)}
                               className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/30 text-emerald-300 text-xs font-semibold"
                             >
-                              <Play className="w-3 h-3" /> Плати
+                              <Play className="w-3 h-3" /> {rule.type === 'income' ? 'Запиши' : 'Плати'}
                             </button>
                           )}
                           {occ.status !== 'paid' && (
                             <button
                               type="button"
                               onClick={() => handleSkipOccurrence(occ)}
-                              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-white/[0.04] hover:bg-white/[0.08] text-xs text-zinc-400"
-                              title={isSkipped ? 'Върни в графика' : 'Пропусни за този месец'}
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-white/[0.06] hover:bg-white/[0.12] text-xs text-zinc-200"
+                              title="Отбележи като минало без да добавяш нова транзакция"
                             >
-                              <SkipForward className="w-3 h-3" /> {isSkipped ? 'Върни' : 'Пропусни'}
+                              <SkipForward className="w-3 h-3" /> {isSkipped ? 'Върни' : 'Минало е'}
                             </button>
                           )}
                         </div>
@@ -1328,7 +1424,6 @@ export default function CashFlowPage() {
               )}
             </div>
 
-            {/* Правила + Форма за добавяне */}
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
               <div className="lg:col-span-7 space-y-3">
                 {rules.map((r) => {
@@ -1481,7 +1576,11 @@ export default function CashFlowPage() {
                       min={1}
                       max={31}
                       value={rDay}
-                      onChange={(e) => setRDay(e.target.value)}
+                      onChange={(e) => {
+                        setRDay(e.target.value);
+                        const num = parseInt(e.target.value, 10);
+                        if (today && !isNaN(num)) setRAlreadyPassed(num < today.getDate());
+                      }}
                       className="w-full rounded-xl bg-white/[0.04] border border-white/[0.08] px-3 py-2 text-xs text-white"
                     />
                   </div>
@@ -1495,6 +1594,19 @@ export default function CashFlowPage() {
                     />
                   </div>
                 </div>
+
+                {/* НОВО: Избор дали вече е минало или предстои за текущия месец */}
+                <label className="flex items-start gap-2.5 rounded-2xl bg-amber-500/[0.08] border border-amber-500/20 p-3 text-xs text-amber-100 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={rAlreadyPassed}
+                    onChange={(e) => setRAlreadyPassed(e.target.checked)}
+                    className="accent-amber-400 w-4 h-4 mt-0.5 shrink-0"
+                  />
+                  <span>
+                    <strong>Вече е минало за {formatYearMonthBg(currentYm)}</strong> (не го добавяй повторно в остатъка за този месец — започни прогнозата от следващия)
+                  </span>
+                </label>
 
                 <div className="grid grid-cols-2 gap-3">
                   <select
@@ -1570,11 +1682,9 @@ export default function CashFlowPage() {
           </div>
         )}
 
-        {/* ТАБ 3: ПРОЕКТИ С ПАДЕЖ В CASH FLOW + ЕДНОКРАТНИ СЪБИТИЯ */}
         {activeTab === 'projects' && (
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
             <div className="lg:col-span-7 space-y-4">
-              {/* Активни проекти с чавка и падеж */}
               <div className="rounded-3xl bg-white/[0.03] border border-white/[0.07] p-6 space-y-3">
                 <div className="flex items-center justify-between">
                   <h3 className="text-base font-semibold text-white flex items-center gap-2">
@@ -1634,7 +1744,6 @@ export default function CashFlowPage() {
                 )}
               </div>
 
-              {/* Еднократни събития */}
               <div className="rounded-3xl bg-white/[0.03] border border-white/[0.07] p-6 space-y-3">
                 <h3 className="text-base font-semibold text-white">Еднократни планирани събития</h3>
                 {plans.length === 0 ? (
@@ -1773,7 +1882,6 @@ export default function CashFlowPage() {
           </div>
         )}
 
-        {/* ТАБ 4: ЦЕЛИ ЗА СПЕСТЯВАНЕ */}
         {activeTab === 'goals' && (
           <SavingsGoalsPanel
             householdId={householdId}
@@ -1785,12 +1893,11 @@ export default function CashFlowPage() {
           />
         )}
 
-        {/* ТАБ 5: ПРИКЛЮЧЕНИ МЕСЕЦИ СЪС СНИМКА НА ВСЯКА СМЕТКА */}
         {activeTab === 'closures' && (
           <div className="rounded-3xl bg-white/[0.03] border border-white/[0.07] p-6 space-y-3">
             {closures.length === 0 ? (
               <p className="text-center text-sm text-zinc-400 py-8">
-                Все още нямаш приключени месеци. Използвай „Приключи месеца“ горе, за да запишеш снимки на сметките.
+                Все още нямаш приключени месеци. Използвай „Приключи месеца“ горе.
               </p>
             ) : (
               closures.map((c) => {
