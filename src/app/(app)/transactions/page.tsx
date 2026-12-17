@@ -35,14 +35,19 @@ function toLocalDateTimeInput(iso: string) {
   return new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
 }
 
+const TX_SELECT =
+  'id, occurred_at, type, amount_eur, account_id, to_account_id, category_id, note, is_refund, transaction_tags(tag_id, tags(id, name, color))';
+
 export default function TransactionsPage() {
   const supabase = useMemo(() => createClient(), []);
   const [monthDate, setMonthDate] = useState<Date | null>(null);
   const [allTime, setAllTime] = useState(false);
 
   const [search, setSearch] = useState('');
+  const [debouncedSearch, setDebouncedSearch] = useState('');
   const [selectedCatId, setSelectedCatId] = useState('');
   const [selectedTagId, setSelectedTagId] = useState('');
+  const [allTimeLimit, setAllTimeLimit] = useState(300);
 
   const [accounts, setAccounts] = useState<Account[]>([]);
   const [categories, setCategories] = useState<Category[]>([]);
@@ -72,6 +77,11 @@ export default function TransactionsPage() {
   }, []);
 
   useEffect(() => {
+    const t = setTimeout(() => setDebouncedSearch(search.trim()), 250);
+    return () => clearTimeout(t);
+  }, [search]);
+
+  useEffect(() => {
     async function loadMeta() {
       const [accRes, catRes, tagRes] = await Promise.all([
         supabase.from('accounts').select('*').order('sort_order'),
@@ -85,30 +95,84 @@ export default function TransactionsPage() {
     loadMeta();
   }, [supabase]);
 
+  // SERVER-SIDE ЗАЯВКА (фиксира 1000-редовия лимит при #тагове и търсене в историята)
   useEffect(() => {
     if (!monthDate && !allTime) return;
     let active = true;
 
     async function loadTxs() {
       setLoading(true);
-      let query = supabase
-        .from('transactions')
-        .select(
-          'id, occurred_at, type, amount_eur, account_id, to_account_id, category_id, note, is_refund, transaction_tags(tag_id, tags(id, name, color))'
-        )
-        .order('occurred_at', { ascending: false });
 
-      if (!allTime && monthDate) {
-        const start = new Date(monthDate.getFullYear(), monthDate.getMonth(), 1).toISOString();
-        const end = new Date(monthDate.getFullYear(), monthDate.getMonth() + 1, 1).toISOString();
-        query = query.gte('occurred_at', start).lt('occurred_at', end).limit(1000);
-      } else {
-        query = query.limit(1500);
+      // 1. При избран #таг: взимаме всички ID-та директно от transaction_tags
+      let tagTxIds: string[] | null = null;
+      if (selectedTagId) {
+        const collected: string[] = [];
+        let from = 0;
+        while (true) {
+          const { data } = await supabase
+            .from('transaction_tags')
+            .select('transaction_id')
+            .eq('tag_id', selectedTagId)
+            .range(from, from + 999);
+          if (!data || data.length === 0) break;
+          collected.push(...data.map((r) => r.transaction_id));
+          if (data.length < 1000) break;
+          from += 1000;
+        }
+        tagTxIds = collected;
+        if (tagTxIds.length === 0) {
+          if (active) {
+            setTxs([]);
+            setLoading(false);
+          }
+          return;
+        }
       }
 
-      const { data } = await query;
+      // 2. При избрана категория: взимаме и подкатегориите ѝ
+      let catFilterIds: string[] | null = null;
+      if (selectedCatId) {
+        const children = categories.filter((c) => c.parent_id === selectedCatId).map((c) => c.id);
+        catFilterIds = [selectedCatId, ...children];
+      }
+
+      const startIso =
+        !allTime && monthDate
+          ? new Date(monthDate.getFullYear(), monthDate.getMonth(), 1).toISOString()
+          : null;
+      const endIso =
+        !allTime && monthDate
+          ? new Date(monthDate.getFullYear(), monthDate.getMonth() + 1, 1).toISOString()
+          : null;
+
+      let rows: FullTx[] = [];
+
+      if (tagTxIds) {
+        // Зареждаме на партиди по 200 ID-та (безопасно за URL дължината на PostgREST)
+        for (let i = 0; i < tagTxIds.length; i += 200) {
+          const chunk = tagTxIds.slice(i, i + 200);
+          let q = supabase.from('transactions').select(TX_SELECT).in('id', chunk);
+          if (startIso && endIso) q = q.gte('occurred_at', startIso).lt('occurred_at', endIso);
+          if (catFilterIds) q = q.in('category_id', catFilterIds);
+          const { data } = await q;
+          if (data) rows.push(...(data as unknown as FullTx[]));
+        }
+        rows.sort((a, b) => new Date(b.occurred_at).getTime() - new Date(a.occurred_at).getTime());
+      } else {
+        let q = supabase.from('transactions').select(TX_SELECT).order('occurred_at', { ascending: false });
+        if (startIso && endIso) {
+          q = q.gte('occurred_at', startIso).lt('occurred_at', endIso).limit(1000);
+        } else {
+          if (catFilterIds) q = q.in('category_id', catFilterIds);
+          if (debouncedSearch) q = q.ilike('note', `%${debouncedSearch}%`);
+          q = q.limit(allTimeLimit);
+        }
+        const { data } = await q;
+        if (data) rows = data as unknown as FullTx[];
+      }
+
       if (!active) return;
-      if (data) setTxs(data as unknown as FullTx[]);
+      setTxs(rows);
       setLoading(false);
     }
 
@@ -116,11 +180,16 @@ export default function TransactionsPage() {
     return () => {
       active = false;
     };
-  }, [monthDate, allTime, reloadKey, supabase]);
+  }, [monthDate, allTime, selectedTagId, selectedCatId, debouncedSearch, allTimeLimit, categories, reloadKey, supabase]);
 
   const catById = useMemo(() => new Map(categories.map((c) => [c.id, c])), [categories]);
   const accById = useMemo(() => new Map(accounts.map((a) => [a.id, a])), [accounts]);
-  const parentCategories = useMemo(() => categories.filter((c) => !c.parent_id), [categories]);
+
+  // Само активните (неархивирани) родителски категории в падащия филтър
+  const activeParentCategories = useMemo(
+    () => categories.filter((c) => !c.parent_id && !c.is_archived),
+    [categories]
+  );
 
   const editParentOptions = useMemo(
     () => categories.filter((c) => !c.parent_id && !c.is_archived && c.type === editType),
@@ -211,7 +280,6 @@ export default function TransactionsPage() {
       return;
     }
 
-    // Обновяване на таговете
     await supabase.from('transaction_tags').delete().eq('transaction_id', editingTx.id);
     if (editType !== 'transfer' && editTagIds.length > 0) {
       await supabase
@@ -235,13 +303,10 @@ export default function TransactionsPage() {
     }
   }
 
+  // Локално дофилтриране (по име на категория при търсене)
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
     return txs.filter((tx) => {
-      if (selectedTagId) {
-        const hasTag = (tx.transaction_tags ?? []).some((tt) => tt.tag_id === selectedTagId);
-        if (!hasTag) return false;
-      }
       if (selectedCatId) {
         const cat = tx.category_id ? catById.get(tx.category_id) : undefined;
         if (tx.category_id !== selectedCatId && cat?.parent_id !== selectedCatId) return false;
@@ -254,7 +319,7 @@ export default function TransactionsPage() {
       }
       return true;
     });
-  }, [txs, search, selectedCatId, selectedTagId, catById]);
+  }, [txs, search, selectedCatId, catById]);
 
   const summary = useMemo(() => {
     let inc = 0;
@@ -267,7 +332,6 @@ export default function TransactionsPage() {
     return { inc, exp, count: filtered.length };
   }, [filtered]);
 
-  // Хронологично групиране ден по ден + дневни приходи и разходи
   const groupedByDay = useMemo(() => {
     const map = new Map<
       string,
@@ -334,7 +398,9 @@ export default function TransactionsPage() {
               </span>
             )}
           </div>
-          <p className="text-sm text-zinc-400">Кликни върху транзакция за редакция или филтрирай по #таг</p>
+          <p className="text-sm text-zinc-400">
+            Кликни върху транзакция за редакция или филтрирай по #таг за всички месеци
+          </p>
         </div>
 
         <div className="flex items-center gap-2 flex-wrap">
@@ -397,7 +463,7 @@ export default function TransactionsPage() {
             className="sm:col-span-5 rounded-2xl bg-[#12151f] border border-white/[0.08] px-3.5 py-2.5 text-sm text-zinc-200 outline-none"
           >
             <option value="">Всички категории</option>
-            {parentCategories.map((c) => (
+            {activeParentCategories.map((c) => (
               <option key={c.id} value={c.id}>
                 {c.icon} {c.name}
               </option>
@@ -445,7 +511,7 @@ export default function TransactionsPage() {
         )}
       </div>
 
-      {/* МЕСЕЧНО / ФИЛТЪР ОБОБЩЕНИЕ */}
+      {/* ОБОБЩЕНИЕ */}
       <div className="grid grid-cols-3 gap-3">
         <div className="rounded-2xl bg-white/[0.03] border border-white/[0.07] p-4">
           <p className="text-xs text-zinc-400">Приходи</p>
@@ -481,7 +547,7 @@ export default function TransactionsPage() {
         </div>
       ) : groupedByDay.length === 0 ? (
         <div className="rounded-3xl bg-white/[0.02] border border-white/[0.06] py-14 text-center text-sm text-zinc-500">
-          Няма намерени транзакции за този период.
+          Няма намерени транзакции за тези критерии.
         </div>
       ) : (
         <div className="space-y-4">
@@ -490,7 +556,6 @@ export default function TransactionsPage() {
               key={sortKey}
               className="rounded-3xl bg-white/[0.03] border border-white/[0.07] overflow-hidden"
             >
-              {/* ДНЕВЕН ХЕДЪР (Дата + Дневни Приходи / Разходи) */}
               <div className="px-5 py-3 bg-white/[0.025] border-b border-white/[0.06] flex items-center justify-between gap-3">
                 <div className="flex items-center gap-2.5">
                   <span className="text-xl font-bold text-white tabular-nums">{day.dayNum}</span>
@@ -506,13 +571,14 @@ export default function TransactionsPage() {
                   )}
                   {day.dayExpense !== 0 && (
                     <span className={day.dayExpense > 0 ? 'text-rose-400' : 'text-emerald-400'}>
-                      {day.dayExpense > 0 ? `-${fmtEur(day.dayExpense)}` : `+${fmtEur(Math.abs(day.dayExpense))}`}
+                      {day.dayExpense > 0
+                        ? `-${fmtEur(day.dayExpense)}`
+                        : `+${fmtEur(Math.abs(day.dayExpense))}`}
                     </span>
                   )}
                 </div>
               </div>
 
-              {/* РЕДОВЕ ЗА ДЕНЯ (КЛИКВАЕМИ ЗА РЕДАКЦИЯ) */}
               <div className="divide-y divide-white/[0.05]">
                 {day.items.map((tx) => {
                   const cat = tx.category_id ? catById.get(tx.category_id) : undefined;
@@ -602,10 +668,20 @@ export default function TransactionsPage() {
               </div>
             </div>
           ))}
+
+          {allTime && !selectedTagId && txs.length >= allTimeLimit && (
+            <button
+              type="button"
+              onClick={() => setAllTimeLimit((n) => n + 300)}
+              className="w-full py-3 rounded-2xl bg-white/[0.04] hover:bg-white/[0.08] border border-white/[0.08] text-xs font-semibold text-zinc-300 transition"
+            >
+              Зареди още записи...
+            </button>
+          )}
         </div>
       )}
 
-      {/* МОДАЛ ЗА РЕДАКЦИЯ НА ТРАНЗАКЦИЯ */}
+      {/* МОДАЛ ЗА РЕДАКЦИЯ */}
       {editingTx && (
         <div
           className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4"
@@ -627,7 +703,6 @@ export default function TransactionsPage() {
               </button>
             </div>
 
-            {/* Тип (ако не е adjustment) */}
             {editType !== 'adjustment' && (
               <div className="grid grid-cols-3 bg-white/[0.04] p-1 rounded-2xl">
                 {(
@@ -655,7 +730,6 @@ export default function TransactionsPage() {
               </div>
             )}
 
-            {/* Сума и Дата */}
             <div className="grid grid-cols-2 gap-3">
               <div>
                 <label className="text-xs text-zinc-400 block mb-1">Сума (€)</label>
@@ -680,7 +754,6 @@ export default function TransactionsPage() {
               </div>
             </div>
 
-            {/* Бележка */}
             <div>
               <label className="text-xs text-zinc-400 block mb-1">Бележка</label>
               <input
@@ -692,7 +765,6 @@ export default function TransactionsPage() {
               />
             </div>
 
-            {/* Сметка */}
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
                 <label className="text-xs text-zinc-400 block mb-1">
@@ -729,7 +801,6 @@ export default function TransactionsPage() {
               )}
             </div>
 
-            {/* Категории и подкатегории */}
             {(editType === 'expense' || editType === 'income') && (
               <div className="space-y-2.5">
                 <label className="text-xs text-zinc-400 block">Категория</label>
@@ -771,7 +842,6 @@ export default function TransactionsPage() {
               </div>
             )}
 
-            {/* Тагове */}
             {editType !== 'transfer' && tags.length > 0 && (
               <div className="space-y-1.5">
                 <label className="text-xs text-zinc-400 block">Тагове</label>
@@ -801,7 +871,6 @@ export default function TransactionsPage() {
               </div>
             )}
 
-            {/* Възстановяване */}
             {editType === 'expense' && (
               <label className="flex items-center justify-between pt-2 border-t border-white/[0.06] cursor-pointer">
                 <span className="flex items-center gap-2 text-xs text-zinc-300">
@@ -817,7 +886,6 @@ export default function TransactionsPage() {
               </label>
             )}
 
-            {/* Бутони */}
             <div className="flex items-center justify-between gap-3 pt-3 border-t border-white/[0.08]">
               <button
                 type="button"

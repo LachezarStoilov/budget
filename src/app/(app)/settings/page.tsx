@@ -1,19 +1,33 @@
 'use client';
 
 import { useEffect, useMemo, useState } from 'react';
-import { GitMerge, Plus, Archive, RotateCcw, Tag as TagIcon, Check, Wallet } from 'lucide-react';
+import {
+  GitMerge,
+  Plus,
+  Archive,
+  RotateCcw,
+  Tag as TagIcon,
+  Check,
+  Wallet,
+  Trash2,
+  Pencil,
+} from 'lucide-react';
 import { createClient } from '@/lib/supabase/client';
 import { Account, Category, Tag, fmtEur } from '@/lib/types';
+import BalanceEditModal from '@/components/BalanceEditModal';
 
 export default function SettingsPage() {
   const supabase = useMemo(() => createClient(), []);
   const [householdId, setHouseholdId] = useState('');
   const [accounts, setAccounts] = useState<Account[]>([]);
   const [categories, setCategories] = useState<Category[]>([]);
+  const [usageMap, setUsageMap] = useState<Record<string, number>>({});
   const [tags, setTags] = useState<Tag[]>([]);
   const [loading, setLoading] = useState(true);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
+
+  const [editingAccount, setEditingAccount] = useState<Account | null>(null);
 
   // Нова категория
   const [newName, setNewName] = useState('');
@@ -35,10 +49,11 @@ export default function SettingsPage() {
   async function reload() {
     setLoading(true);
     setErrorMsg(null);
-    const [hhRes, accRes, catRes, tagRes] = await Promise.all([
+    const [hhRes, accRes, catRes, usageRes, tagRes] = await Promise.all([
       supabase.from('households').select('id').limit(1).single(),
       supabase.from('account_balances').select('*').order('name'),
       supabase.from('categories').select('*').order('type').order('sort_order'),
+      supabase.from('category_usage_counts').select('category_id, tx_count'),
       supabase.from('tags').select('*').order('name'),
     ]);
 
@@ -46,6 +61,13 @@ export default function SettingsPage() {
     if (hhRes.data) setHouseholdId(hhRes.data.id);
     if (accRes.data) setAccounts(accRes.data as Account[]);
     if (catRes.data) setCategories(catRes.data as Category[]);
+    if (usageRes.data) {
+      const m: Record<string, number> = {};
+      for (const row of usageRes.data as { category_id: string; tx_count: number }[]) {
+        m[row.category_id] = row.tx_count;
+      }
+      setUsageMap(m);
+    }
     if (tagRes.data) setTags(tagRes.data as Tag[]);
     setLoading(false);
   }
@@ -63,6 +85,10 @@ export default function SettingsPage() {
   const activeCategories = categories.filter((c) => !c.is_archived);
   const archivedCategories = categories.filter((c) => c.is_archived);
   const parentOptions = activeCategories.filter((c) => !c.parent_id && c.type === newType);
+
+  function hasChildren(catId: string) {
+    return categories.some((c) => c.parent_id === catId);
+  }
 
   async function handleCreateCategory(e: React.FormEvent) {
     e.preventDefault();
@@ -121,6 +147,14 @@ export default function SettingsPage() {
     reload();
   }
 
+  async function handleHardDeleteCategory(cat: Category) {
+    if (!confirm(`Да изтрия ли ОКОНЧАТЕЛНО празната категория "${cat.name}"?`)) return;
+    const { error } = await supabase.rpc('delete_empty_category', { p_category_id: cat.id });
+    if (error) return setErrorMsg(error.message);
+    notify(`Категория "${cat.name}" е изтрита окончателно.`);
+    reload();
+  }
+
   async function handleAddTag(e: React.FormEvent) {
     e.preventDefault();
     const clean = newTagName.trim().replace(/^#/, '');
@@ -136,6 +170,16 @@ export default function SettingsPage() {
 
   async function toggleTag(t: Tag) {
     await supabase.from('tags').update({ is_active: !t.is_active }).eq('id', t.id);
+    reload();
+  }
+
+  async function handleDeleteTag(t: Tag) {
+    if (!confirm(`Да изтрия ли окончателно #${t.name}? Транзакциите ще останат, маха се само етикетът.`)) {
+      return;
+    }
+    const { error } = await supabase.from('tags').delete().eq('id', t.id);
+    if (error) return setErrorMsg('Грешка: ' + error.message);
+    notify(`Таг #${t.name} е изтрит.`);
     reload();
   }
 
@@ -164,7 +208,7 @@ export default function SettingsPage() {
       <div className="flex items-center justify-between gap-3 flex-wrap">
         <div>
           <h1 className="text-2xl font-bold tracking-tight text-white">Настройки</h1>
-          <p className="text-sm text-zinc-400">Категории, сливане на история, сметки и #тагове</p>
+          <p className="text-sm text-zinc-400">Категории, сливане, корекция на салда и #тагове</p>
         </div>
         {toast && (
           <div className="flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 text-xs font-medium">
@@ -210,7 +254,7 @@ export default function SettingsPage() {
                     <option value="">Избери категория...</option>
                     {activeCategories.map((c) => (
                       <option key={c.id} value={c.id}>
-                        {catLabel(c)} ({c.type === 'expense' ? 'Разход' : 'Приход'})
+                        {catLabel(c)} ({usageMap[c.id] ?? 0} бр.)
                       </option>
                     ))}
                   </select>
@@ -225,10 +269,13 @@ export default function SettingsPage() {
                   >
                     <option value="">Избери целева категория...</option>
                     {activeCategories
-                      .filter((c) => c.id !== sourceCatId)
+                      .filter((c) => {
+                        const src = categories.find((x) => x.id === sourceCatId);
+                        return c.id !== sourceCatId && (!src || c.type === src.type);
+                      })
                       .map((c) => (
                         <option key={c.id} value={c.id}>
-                          {catLabel(c)} ({c.type === 'expense' ? 'Разход' : 'Приход'})
+                          {catLabel(c)} ({usageMap[c.id] ?? 0} бр.)
                         </option>
                       ))}
                   </select>
@@ -317,12 +364,15 @@ export default function SettingsPage() {
             </form>
           </div>
 
-          {/* СМЕТКИ И ТАГОВЕ */}
+          {/* СМЕТКИ (С КОРЕКЦИЯ НА САЛДА) И ТАГОВЕ */}
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
             <div className="lg:col-span-6 rounded-3xl bg-white/[0.03] border border-white/[0.07] p-6 space-y-4">
               <div className="flex items-center gap-2">
                 <Wallet className="w-5 h-5 text-sky-400" />
-                <h2 className="text-base font-semibold text-white">Сметки ({accounts.length})</h2>
+                <div>
+                  <h2 className="text-base font-semibold text-white">Сметки и салда ({accounts.length})</h2>
+                  <p className="text-xs text-zinc-400">Кликни моливчето за корекция или зануляване</p>
+                </div>
               </div>
 
               <div className="space-y-2">
@@ -332,9 +382,19 @@ export default function SettingsPage() {
                     className="flex items-center justify-between px-3.5 py-2.5 rounded-2xl bg-white/[0.02] border border-white/[0.06] text-sm"
                   >
                     <span className="text-zinc-200">{a.name}</span>
-                    <span className="font-semibold text-white tabular-nums">
-                      {fmtEur(Number(a.current_balance ?? 0))}
-                    </span>
+                    <div className="flex items-center gap-2.5">
+                      <span className="font-semibold text-white tabular-nums">
+                        {fmtEur(Number(a.current_balance ?? 0))}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setEditingAccount(a)}
+                        title="Коригирай или занули салдо"
+                        className="p-1.5 rounded-lg text-zinc-400 hover:text-emerald-400 hover:bg-emerald-500/10 transition"
+                      >
+                        <Pencil className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
                   </div>
                 ))}
               </div>
@@ -365,7 +425,10 @@ export default function SettingsPage() {
             <div className="lg:col-span-6 rounded-3xl bg-white/[0.03] border border-white/[0.07] p-6 space-y-4">
               <div className="flex items-center gap-2">
                 <TagIcon className="w-5 h-5 text-violet-400" />
-                <h2 className="text-base font-semibold text-white">Проекти и флагове (#тагове)</h2>
+                <div>
+                  <h2 className="text-base font-semibold text-white">Проекти и флагове (#тагове)</h2>
+                  <p className="text-xs text-zinc-400">Кликни името за скриване • Кошче за изтриване</p>
+                </div>
               </div>
 
               <form onSubmit={handleAddTag} className="flex gap-2">
@@ -383,64 +446,135 @@ export default function SettingsPage() {
 
               <div className="flex flex-wrap gap-2">
                 {tags.map((t) => (
-                  <button
+                  <div
                     key={t.id}
-                    type="button"
-                    onClick={() => toggleTag(t)}
-                    className={`px-3 py-1.5 rounded-full text-xs border transition ${
+                    className={`inline-flex items-center gap-1.5 pl-3 pr-1.5 py-1 rounded-full text-xs border transition ${
                       t.is_active
                         ? 'bg-violet-500/15 border-violet-400/40 text-violet-200'
-                        : 'bg-white/[0.02] border-white/[0.06] text-zinc-500 line-through'
+                        : 'bg-white/[0.02] border-white/[0.06] text-zinc-500'
                     }`}
                   >
-                    #{t.name}
-                  </button>
+                    <button
+                      type="button"
+                      onClick={() => toggleTag(t)}
+                      className={t.is_active ? '' : 'line-through'}
+                    >
+                      #{t.name}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleDeleteTag(t)}
+                      title="Изтрий окончателно"
+                      className="p-1 rounded-full text-zinc-500 hover:text-rose-400 hover:bg-rose-500/15 transition"
+                    >
+                      <Trash2 className="w-3 h-3" />
+                    </button>
+                  </div>
                 ))}
               </div>
             </div>
           </div>
 
-          {/* АКТИВНИ И АРХИВИРАНИ КАТЕГОРИИ */}
+          {/* АКТИВНИ И АРХИВИРАНИ КАТЕГОРИИ (С HARD DELETE ЗА ПРАЗНИТЕ) */}
           <div className="rounded-3xl bg-white/[0.03] border border-white/[0.07] p-6 space-y-4">
-            <h2 className="text-base font-semibold text-white">Активни категории ({activeCategories.length})</h2>
+            <div>
+              <h2 className="text-base font-semibold text-white">Активни категории ({activeCategories.length})</h2>
+              <p className="text-xs text-zinc-400">
+                Категориите с 0 транзакции могат да бъдат изтрити окончателно (червено кошче)
+              </p>
+            </div>
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
-              {activeCategories.map((c) => (
-                <div
-                  key={c.id}
-                  className="flex items-center justify-between gap-2 px-3.5 py-2.5 rounded-2xl bg-white/[0.02] border border-white/[0.06]"
-                >
-                  <span className="text-sm text-zinc-200 truncate">{catLabel(c)}</span>
-                  <button
-                    type="button"
-                    onClick={() => toggleArchive(c)}
-                    title="Архивирай"
-                    className="p-1.5 rounded-lg text-zinc-500 hover:text-amber-400 hover:bg-amber-500/10"
+              {activeCategories.map((c) => {
+                const cnt = usageMap[c.id] ?? 0;
+                const canHardDelete = cnt === 0 && !hasChildren(c.id);
+
+                return (
+                  <div
+                    key={c.id}
+                    className="flex items-center justify-between gap-2 px-3.5 py-2.5 rounded-2xl bg-white/[0.02] border border-white/[0.06]"
                   >
-                    <Archive className="w-3.5 h-3.5" />
-                  </button>
-                </div>
-              ))}
+                    <div className="min-w-0">
+                      <p className="text-sm text-zinc-200 truncate">{catLabel(c)}</p>
+                      <p className="text-[11px] text-zinc-500">{cnt} транзакции</p>
+                    </div>
+                    <div className="flex items-center gap-1 shrink-0">
+                      {canHardDelete ? (
+                        <button
+                          type="button"
+                          onClick={() => handleHardDeleteCategory(c)}
+                          title="Изтрий окончателно (празна категория)"
+                          className="p-1.5 rounded-lg text-zinc-500 hover:text-rose-400 hover:bg-rose-500/10"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => toggleArchive(c)}
+                          title="Архивирай"
+                          className="p-1.5 rounded-lg text-zinc-500 hover:text-amber-400 hover:bg-amber-500/10"
+                        >
+                          <Archive className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
             </div>
 
             {archivedCategories.length > 0 && (
               <div className="pt-4 border-t border-white/[0.06] space-y-2">
-                <p className="text-xs text-zinc-500">Архивирани ({archivedCategories.length})</p>
+                <p className="text-xs text-zinc-400">
+                  Архивирани ({archivedCategories.length}) — празните могат да се изтрият окончателно
+                </p>
                 <div className="flex flex-wrap gap-2">
-                  {archivedCategories.map((c) => (
-                    <button
-                      key={c.id}
-                      type="button"
-                      onClick={() => toggleArchive(c)}
-                      className="inline-flex items-center gap-1.5 px-3 py-1 rounded-xl bg-white/[0.02] border border-white/[0.06] text-xs text-zinc-500 hover:text-emerald-400"
-                    >
-                      <RotateCcw className="w-3 h-3" /> {catLabel(c)}
-                    </button>
-                  ))}
+                  {archivedCategories.map((c) => {
+                    const cnt = usageMap[c.id] ?? 0;
+                    const canHardDelete = cnt === 0 && !hasChildren(c.id);
+                    return (
+                      <div
+                        key={c.id}
+                        className="inline-flex items-center gap-1.5 pl-3 pr-1.5 py-1 rounded-xl bg-white/[0.02] border border-white/[0.06] text-xs text-zinc-400"
+                      >
+                        <button
+                          type="button"
+                          onClick={() => toggleArchive(c)}
+                          className="inline-flex items-center gap-1.5 hover:text-emerald-400"
+                          title="Възстанови категорията"
+                        >
+                          <RotateCcw className="w-3 h-3" /> {catLabel(c)} ({cnt})
+                        </button>
+                        {canHardDelete && (
+                          <button
+                            type="button"
+                            onClick={() => handleHardDeleteCategory(c)}
+                            title="Изтрий окончателно"
+                            className="p-1 rounded-lg text-zinc-500 hover:text-rose-400 hover:bg-rose-500/15"
+                          >
+                            <Trash2 className="w-3 h-3" />
+                          </button>
+                        )}
+                      </div>
+                    );
+                  })}
                 </div>
               </div>
             )}
           </div>
         </>
+      )}
+
+      {editingAccount && (
+        <BalanceEditModal
+          account={editingAccount}
+          onClose={() => setEditingAccount(null)}
+          onSaved={(msg) => {
+            setEditingAccount(null);
+            notify(msg);
+            reload();
+          }}
+        />
       )}
     </div>
   );

@@ -14,6 +14,8 @@ import {
   TrendingUp,
   Plus,
   Sparkles,
+  Pencil,
+  Check,
 } from 'lucide-react';
 import {
   PieChart,
@@ -29,8 +31,11 @@ import {
 } from 'recharts';
 import { createClient } from '@/lib/supabase/client';
 import { Account, Category, fmtEur } from '@/lib/types';
+import BalanceEditModal from '@/components/BalanceEditModal';
 
 const BG_MONTHS_SHORT = ['Яну', 'Фев', 'Мар', 'Апр', 'Май', 'Юни', 'Юли', 'Авг', 'Сеп', 'Окт', 'Ное', 'Дек'];
+
+type PeriodMode = 'month' | 'quarter' | 'ytd';
 
 interface TxRow {
   id: string;
@@ -47,63 +52,138 @@ interface RecentTx extends TxRow {
   transaction_tags?: { tags: { id: string; name: string; color: string } | null }[];
 }
 
+function getPeriodBounds(anchor: Date, mode: PeriodMode) {
+  const y = anchor.getFullYear();
+  const m = anchor.getMonth();
+
+  if (mode === 'month') {
+    const start = new Date(y, m, 1);
+    const end = new Date(y, m + 1, 1);
+    const prevStart = new Date(y, m - 1, 1);
+    const prevEnd = start;
+    const label = start.toLocaleDateString('bg-BG', { month: 'long', year: 'numeric' });
+    return { start, end, prevStart, prevEnd, label, compareText: 'спрямо предх. месец' };
+  }
+
+  if (mode === 'quarter') {
+    const q = Math.floor(m / 3);
+    const start = new Date(y, q * 3, 1);
+    const end = new Date(y, q * 3 + 3, 1);
+    const prevStart = new Date(y, q * 3 - 3, 1);
+    const prevEnd = start;
+    return {
+      start,
+      end,
+      prevStart,
+      prevEnd,
+      label: `Q${q + 1} ${y}`,
+      compareText: 'спрямо предх. тримесечие',
+    };
+  }
+
+  // YTD / Година
+  const start = new Date(y, 0, 1);
+  const end = new Date(y + 1, 0, 1);
+  const prevStart = new Date(y - 1, 0, 1);
+  const prevEnd = start;
+  return {
+    start,
+    end,
+    prevStart,
+    prevEnd,
+    label: `Година ${y} (YTD)`,
+    compareText: `спрямо ${y - 1} г.`,
+  };
+}
+
 export default function DashboardPage() {
   const supabase = useMemo(() => createClient(), []);
-  const [monthDate, setMonthDate] = useState<Date | null>(null);
+  const [anchorDate, setAnchorDate] = useState<Date | null>(null);
+  const [periodMode, setPeriodMode] = useState<PeriodMode>('month');
   const [includeInvestments, setIncludeInvestments] = useState(true);
   const [expandedCatId, setExpandedCatId] = useState<string | null>(null);
   const [hoveredCatId, setHoveredCatId] = useState<string | null>(null);
 
   const [accounts, setAccounts] = useState<Account[]>([]);
   const [categories, setCategories] = useState<Category[]>([]);
-  const [windowTxs, setWindowTxs] = useState<TxRow[]>([]);
+  const [periodTxs, setPeriodTxs] = useState<TxRow[]>([]);
+  const [prevPeriodTxs, setPrevPeriodTxs] = useState<TxRow[]>([]);
+  const [trendTxs, setTrendTxs] = useState<TxRow[]>([]);
   const [recentTxs, setRecentTxs] = useState<RecentTx[]>([]);
   const [loading, setLoading] = useState(true);
 
+  const [editingAccount, setEditingAccount] = useState<Account | null>(null);
+  const [reloadKey, setReloadKey] = useState(0);
+  const [toast, setToast] = useState<string | null>(null);
+
   useEffect(() => {
     const now = new Date();
-    setMonthDate(new Date(now.getFullYear(), now.getMonth(), 1));
+    setAnchorDate(new Date(now.getFullYear(), now.getMonth(), 1));
   }, []);
 
   useEffect(() => {
-    if (!monthDate) return;
+    if (!anchorDate) return;
     let active = true;
+
+    async function fetchAllInRange(startIso: string, endIso: string): Promise<TxRow[]> {
+      const all: TxRow[] = [];
+      const PAGE = 1000;
+      let from = 0;
+
+      while (true) {
+        const { data, error } = await supabase
+          .from('transactions')
+          .select('id, occurred_at, type, amount_eur, category_id, account_id, note, is_refund')
+          .gte('occurred_at', startIso)
+          .lt('occurred_at', endIso)
+          .in('type', ['expense', 'income'])
+          .order('occurred_at', { ascending: false })
+          .range(from, from + PAGE - 1);
+
+        if (error || !data) break;
+        all.push(...(data as TxRow[]));
+        if (data.length < PAGE) break;
+        from += PAGE;
+      }
+      return all;
+    }
 
     async function load() {
       setLoading(true);
-      const y = monthDate!.getFullYear();
-      const m = monthDate!.getMonth();
+      const bounds = getPeriodBounds(anchorDate!, periodMode);
 
-      const start6m = new Date(y, m - 5, 1).toISOString();
-      const startMonth = new Date(y, m, 1).toISOString();
-      const endMonth = new Date(y, m + 1, 1).toISOString();
+      // Тренд диапазон: 6 месеца при Месец/Тримесечие, 12 месеца при YTD
+      const trendStart =
+        periodMode === 'ytd'
+          ? new Date(anchorDate!.getFullYear(), 0, 1)
+          : new Date(bounds.end.getFullYear(), bounds.end.getMonth() - 6, 1);
 
-      const [accRes, catRes, txRes, recentRes] = await Promise.all([
-        supabase.from('account_balances').select('*').eq('is_archived', false),
+      const [accRes, catRes, curData, prevData, trendData, recentRes] = await Promise.all([
+        supabase.from('account_balances').select('*').eq('is_archived', false).order('name'),
         supabase.from('categories').select('*'),
-        supabase
-          .from('transactions')
-          .select('id, occurred_at, type, amount_eur, category_id, account_id, note, is_refund')
-          .gte('occurred_at', start6m)
-          .lt('occurred_at', endMonth)
-          .in('type', ['expense', 'income'])
-          .limit(5000),
+        fetchAllInRange(bounds.start.toISOString(), bounds.end.toISOString()),
+        fetchAllInRange(bounds.prevStart.toISOString(), bounds.prevEnd.toISOString()),
+        periodMode === 'ytd'
+          ? Promise.resolve<TxRow[] | null>(null)
+          : fetchAllInRange(trendStart.toISOString(), bounds.end.toISOString()),
         supabase
           .from('transactions')
           .select(
             'id, occurred_at, type, amount_eur, category_id, account_id, note, is_refund, transaction_tags(tags(id, name, color))'
           )
-          .gte('occurred_at', startMonth)
-          .lt('occurred_at', endMonth)
+          .gte('occurred_at', bounds.start.toISOString())
+          .lt('occurred_at', bounds.end.toISOString())
           .in('type', ['expense', 'income'])
           .order('occurred_at', { ascending: false })
-          .limit(7),
+          .limit(8),
       ]);
 
       if (!active) return;
       if (accRes.data) setAccounts(accRes.data as Account[]);
       if (catRes.data) setCategories(catRes.data as Category[]);
-      if (txRes.data) setWindowTxs(txRes.data as TxRow[]);
+      setPeriodTxs(curData);
+      setPrevPeriodTxs(prevData);
+      setTrendTxs(periodMode === 'ytd' ? curData : trendData ?? []);
       if (recentRes.data) setRecentTxs(recentRes.data as unknown as RecentTx[]);
       setLoading(false);
     }
@@ -112,32 +192,25 @@ export default function DashboardPage() {
     return () => {
       active = false;
     };
-  }, [monthDate, supabase]);
+  }, [anchorDate, periodMode, reloadKey, supabase]);
 
   const catById = useMemo(() => new Map(categories.map((c) => [c.id, c])), [categories]);
   const accById = useMemo(() => new Map(accounts.map((a) => [a.id, a])), [accounts]);
+  const bounds = useMemo(
+    () => (anchorDate ? getPeriodBounds(anchorDate, periodMode) : null),
+    [anchorDate, periodMode]
+  );
 
   const analytics = useMemo(() => {
-    if (!monthDate) {
+    if (!anchorDate || !bounds) {
       return {
         income: 0,
         expense: 0,
         prevExpense: 0,
         investments: 0,
         catBreakdown: [],
-        sixMonthData: [],
+        trendData: [],
       };
-    }
-
-    const curKey = `${monthDate.getFullYear()}-${String(monthDate.getMonth() + 1).padStart(2, '0')}`;
-    const prevDate = new Date(monthDate.getFullYear(), monthDate.getMonth() - 1, 1);
-    const prevKey = `${prevDate.getFullYear()}-${String(prevDate.getMonth() + 1).padStart(2, '0')}`;
-
-    const monthBuckets = new Map<string, { label: string; income: number; expense: number }>();
-    for (let i = 5; i >= 0; i--) {
-      const d = new Date(monthDate.getFullYear(), monthDate.getMonth() - i, 1);
-      const k = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
-      monthBuckets.set(k, { label: BG_MONTHS_SHORT[d.getMonth()], income: 0, expense: 0 });
     }
 
     let income = 0;
@@ -157,15 +230,10 @@ export default function DashboardPage() {
       }
     >();
 
-    for (const t of windowTxs) {
-      const d = new Date(t.occurred_at);
-      const k = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+    for (const t of periodTxs) {
       const amt = Number(t.amount_eur);
-      const bucket = monthBuckets.get(k);
-
       if (t.type === 'income') {
-        if (bucket) bucket.income += amt;
-        if (k === curKey) income += amt;
+        income += amt;
         continue;
       }
 
@@ -173,31 +241,69 @@ export default function DashboardPage() {
       const parent = cat?.parent_id ? catById.get(cat.parent_id) : cat;
       const isInv = Boolean(cat?.is_investment || parent?.is_investment);
 
-      if (k === curKey && isInv) investments += amt;
+      if (isInv) investments += amt;
       if (isInv && !includeInvestments) continue;
 
-      if (bucket) bucket.expense += amt;
-      if (k === prevKey) prevExpense += amt;
+      expense += amt;
+      const pId = parent?.id ?? 'uncat';
+      const existing = byParent.get(pId) ?? {
+        id: pId,
+        name: parent?.name ?? 'Без категория',
+        icon: parent?.icon ?? '📁',
+        color: parent?.color ?? '#64748b',
+        value: 0,
+        subs: new Map(),
+      };
+      existing.value += amt;
 
-      if (k === curKey) {
-        expense += amt;
-        const pId = parent?.id ?? 'uncat';
-        const existing = byParent.get(pId) ?? {
-          id: pId,
-          name: parent?.name ?? 'Без категория',
-          icon: parent?.icon ?? '📁',
-          color: parent?.color ?? '#64748b',
-          value: 0,
-          subs: new Map(),
-        };
-        existing.value += amt;
+      if (cat && cat.parent_id) {
+        const sub = existing.subs.get(cat.id) ?? { id: cat.id, name: cat.name, value: 0 };
+        sub.value += amt;
+        existing.subs.set(cat.id, sub);
+      }
+      byParent.set(pId, existing);
+    }
 
-        if (cat && cat.parent_id) {
-          const sub = existing.subs.get(cat.id) ?? { id: cat.id, name: cat.name, value: 0 };
-          sub.value += amt;
-          existing.subs.set(cat.id, sub);
-        }
-        byParent.set(pId, existing);
+    for (const t of prevPeriodTxs) {
+      if (t.type !== 'expense') continue;
+      const cat = t.category_id ? catById.get(t.category_id) : undefined;
+      const parent = cat?.parent_id ? catById.get(cat.parent_id) : cat;
+      const isInv = Boolean(cat?.is_investment || parent?.is_investment);
+      if (isInv && !includeInvestments) continue;
+      prevExpense += Number(t.amount_eur);
+    }
+
+    // Тренд по месеци (6 месеца или 12 месеца при YTD)
+    const monthBuckets = new Map<string, { label: string; income: number; expense: number }>();
+    if (periodMode === 'ytd') {
+      const y = anchorDate.getFullYear();
+      for (let m = 0; m < 12; m++) {
+        const k = `${y}-${String(m + 1).padStart(2, '0')}`;
+        monthBuckets.set(k, { label: BG_MONTHS_SHORT[m], income: 0, expense: 0 });
+      }
+    } else {
+      for (let i = 6; i >= 1; i--) {
+        const d = new Date(bounds.end.getFullYear(), bounds.end.getMonth() - i, 1);
+        const k = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+        monthBuckets.set(k, { label: BG_MONTHS_SHORT[d.getMonth()], income: 0, expense: 0 });
+      }
+    }
+
+    for (const t of trendTxs) {
+      const d = new Date(t.occurred_at);
+      const k = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+      const bucket = monthBuckets.get(k);
+      if (!bucket) continue;
+
+      const amt = Number(t.amount_eur);
+      if (t.type === 'income') {
+        bucket.income += amt;
+      } else {
+        const cat = t.category_id ? catById.get(t.category_id) : undefined;
+        const parent = cat?.parent_id ? catById.get(cat.parent_id) : cat;
+        const isInv = Boolean(cat?.is_investment || parent?.is_investment);
+        if (isInv && !includeInvestments) continue;
+        bucket.expense += amt;
       }
     }
 
@@ -211,30 +317,32 @@ export default function DashboardPage() {
       }))
       .sort((a, b) => b.value - a.value);
 
-    const sixMonthData = Array.from(monthBuckets.values()).map((b) => ({
+    const trendData = Array.from(monthBuckets.values()).map((b) => ({
       ...b,
       income: Math.round(b.income),
       expense: Math.round(b.expense),
     }));
 
-    return { income, expense, prevExpense, investments, catBreakdown, sixMonthData };
-  }, [windowTxs, monthDate, catById, includeInvestments]);
+    return { income, expense, prevExpense, investments, catBreakdown, trendData };
+  }, [periodTxs, prevPeriodTxs, trendTxs, anchorDate, bounds, periodMode, catById, includeInvestments]);
 
   const hoveredItem = analytics.catBreakdown.find((c) => c.id === hoveredCatId) ?? null;
   const totalBalance = accounts.reduce((s, a) => s + Number(a.current_balance ?? 0), 0);
   const netFlow = analytics.income - analytics.expense;
-  const spendRatio = analytics.income > 0 ? Math.min(100, Math.round((analytics.expense / analytics.income) * 100)) : 0;
+  const spendRatio =
+    analytics.income > 0 ? Math.min(100, Math.round((analytics.expense / analytics.income) * 100)) : 0;
   const momDelta =
     analytics.prevExpense > 0
       ? Math.round(((analytics.expense - analytics.prevExpense) / analytics.prevExpense) * 100)
       : null;
 
-  const monthLabel = monthDate
-    ? monthDate.toLocaleDateString('bg-BG', { month: 'long', year: 'numeric' })
-    : 'Зареждане...';
-
-  function shiftMonth(delta: number) {
-    setMonthDate((prev) => (prev ? new Date(prev.getFullYear(), prev.getMonth() + delta, 1) : null));
+  function shiftPeriod(delta: number) {
+    setAnchorDate((prev) => {
+      if (!prev) return null;
+      if (periodMode === 'month') return new Date(prev.getFullYear(), prev.getMonth() + delta, 1);
+      if (periodMode === 'quarter') return new Date(prev.getFullYear(), prev.getMonth() + delta * 3, 1);
+      return new Date(prev.getFullYear() + delta, prev.getMonth(), 1);
+    });
     setExpandedCatId(null);
     setHoveredCatId(null);
   }
@@ -247,29 +355,62 @@ export default function DashboardPage() {
 
   return (
     <div className="space-y-6">
-      {/* HEADER + МЕСЕЧЕН СЕЛЕКТОР */}
-      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+      {/* HEADER + ПЕРИОД СЕЛЕКТОР (МЕСЕЦ / ТРИМЕСЕЧИЕ / YTD) */}
+      <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
         <div>
-          <h1 className="text-2xl font-bold tracking-tight text-white">Финансов преглед</h1>
+          <div className="flex items-center gap-3 flex-wrap">
+            <h1 className="text-2xl font-bold tracking-tight text-white">Финансов преглед</h1>
+            {toast && (
+              <span className="inline-flex items-center gap-1 px-3 py-1 rounded-full bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 text-xs">
+                <Check className="w-3.5 h-3.5" /> {toast}
+              </span>
+            )}
+          </div>
           <p className="text-sm text-zinc-400">Реален паричен поток и наличности в EUR</p>
         </div>
 
-        <div className="flex items-center gap-1 self-start sm:self-auto bg-white/[0.04] border border-white/[0.08] rounded-2xl p-1 backdrop-blur-md">
-          <button
-            onClick={() => shiftMonth(-1)}
-            className="p-2 rounded-xl text-zinc-400 hover:text-white hover:bg-white/[0.06] transition"
-          >
-            <ChevronLeft className="w-4 h-4" />
-          </button>
-          <span className="px-3 text-sm font-semibold capitalize text-white min-w-[145px] text-center">
-            {monthLabel}
-          </span>
-          <button
-            onClick={() => shiftMonth(1)}
-            className="p-2 rounded-xl text-zinc-400 hover:text-white hover:bg-white/[0.06] transition"
-          >
-            <ChevronRight className="w-4 h-4" />
-          </button>
+        <div className="flex items-center gap-2.5 flex-wrap">
+          <div className="flex items-center bg-white/[0.04] border border-white/[0.08] rounded-2xl p-1">
+            {(
+              [
+                { id: 'month', label: 'Месец' },
+                { id: 'quarter', label: 'Тримесечие' },
+                { id: 'ytd', label: 'Година (YTD)' },
+              ] as const
+            ).map((opt) => (
+              <button
+                key={opt.id}
+                type="button"
+                onClick={() => {
+                  setPeriodMode(opt.id);
+                  setExpandedCatId(null);
+                }}
+                className={`px-3 py-1.5 rounded-xl text-xs font-semibold transition ${
+                  periodMode === opt.id ? 'bg-white text-zinc-950' : 'text-zinc-400 hover:text-white'
+                }`}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
+
+          <div className="flex items-center gap-1 bg-white/[0.04] border border-white/[0.08] rounded-2xl p-1 backdrop-blur-md">
+            <button
+              onClick={() => shiftPeriod(-1)}
+              className="p-2 rounded-xl text-zinc-400 hover:text-white hover:bg-white/[0.06] transition"
+            >
+              <ChevronLeft className="w-4 h-4" />
+            </button>
+            <span className="px-3 text-sm font-semibold capitalize text-white min-w-[140px] text-center">
+              {bounds?.label ?? 'Зареждане...'}
+            </span>
+            <button
+              onClick={() => shiftPeriod(1)}
+              className="p-2 rounded-xl text-zinc-400 hover:text-white hover:bg-white/[0.06] transition"
+            >
+              <ChevronRight className="w-4 h-4" />
+            </button>
+          </div>
         </div>
       </div>
 
@@ -295,18 +436,24 @@ export default function DashboardPage() {
 
           <div className="mt-5 grid grid-cols-2 gap-2.5">
             {accounts.map((acc) => (
-              <div
+              <button
+                type="button"
                 key={acc.id}
-                className="rounded-2xl bg-white/[0.03] border border-white/[0.06] px-3.5 py-2.5 flex flex-col justify-between"
+                onClick={() => setEditingAccount(acc)}
+                title="Кликни за корекция или зануляване на салдо"
+                className="text-left group rounded-2xl bg-white/[0.03] hover:bg-white/[0.06] border border-white/[0.06] hover:border-white/[0.14] px-3.5 py-2.5 flex flex-col justify-between transition"
               >
-                <div className="flex items-center justify-between">
-                  <span className="text-xs text-zinc-400 truncate">{acc.name}</span>
+                <div className="flex items-center justify-between w-full">
+                  <span className="text-xs text-zinc-400 truncate flex items-center gap-1">
+                    {acc.name}
+                    <Pencil className="w-2.5 h-2.5 opacity-0 group-hover:opacity-100 text-emerald-400 transition" />
+                  </span>
                   {accountIcon(acc.account_type)}
                 </div>
                 <p className="mt-1.5 text-sm font-semibold text-white tabular-nums">
                   {fmtEur(Number(acc.current_balance ?? 0))}
                 </p>
-              </div>
+              </button>
             ))}
           </div>
         </div>
@@ -336,7 +483,7 @@ export default function DashboardPage() {
                   <span className={momDelta > 0 ? 'text-rose-400' : 'text-emerald-400'}>
                     {momDelta > 0 ? `+${momDelta}%` : `${momDelta}%`}
                   </span>{' '}
-                  спрямо миналия месец
+                  {bounds?.compareText}
                 </p>
               )}
             </div>
@@ -355,7 +502,8 @@ export default function DashboardPage() {
                 {fmtEur(netFlow)}
               </p>
               <p className="mt-1 text-[11px] text-zinc-400">
-                Инвестиции: <span className="text-emerald-400 font-medium">{fmtEur(analytics.investments)}</span>
+                Инвестиции:{' '}
+                <span className="text-emerald-400 font-medium">{fmtEur(analytics.investments)}</span>
               </p>
             </div>
           </div>
@@ -363,7 +511,7 @@ export default function DashboardPage() {
           <div className="space-y-3">
             <div className="flex items-center justify-between text-xs gap-2 flex-wrap">
               <span className="text-zinc-400">
-                Изразходвани <strong className="text-white">{spendRatio}%</strong> от приходите за месеца
+                Изразходвани <strong className="text-white">{spendRatio}%</strong> от приходите за периода
               </span>
               <button
                 type="button"
@@ -393,10 +541,10 @@ export default function DashboardPage() {
         </div>
       </div>
 
-      {/* MAIN BENTO ROW */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
-        {/* Разпределение по категории (БЕЗ СКРОЛБАРИ, пълен списък) */}
-        <div className="lg:col-span-7 rounded-3xl bg-white/[0.03] border border-white/[0.07] p-6">
+      {/* MAIN BENTO ROW: БАЛАНСИРАНА ВИСОЧИНА (items-stretch) + ГОЛЯМ DONUT */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-stretch">
+        {/* Разпределение по категории */}
+        <div className="lg:col-span-7 rounded-3xl bg-white/[0.03] border border-white/[0.07] p-6 flex flex-col justify-between">
           <div className="flex items-center justify-between mb-4">
             <div>
               <h2 className="text-base font-semibold text-white">Разходи по категории</h2>
@@ -406,25 +554,27 @@ export default function DashboardPage() {
           </div>
 
           {loading ? (
-            <div className="space-y-3 py-8 animate-pulse">
-              <div className="h-40 rounded-2xl bg-white/[0.04]" />
-              <div className="h-10 rounded-xl bg-white/[0.04]" />
-              <div className="h-10 rounded-xl bg-white/[0.04]" />
+            <div className="space-y-3 py-10 animate-pulse flex-1">
+              <div className="h-56 rounded-2xl bg-white/[0.04]" />
+              <div className="h-12 rounded-xl bg-white/[0.04]" />
+              <div className="h-12 rounded-xl bg-white/[0.04]" />
             </div>
           ) : analytics.catBreakdown.length === 0 ? (
-            <p className="text-center text-zinc-500 py-14 text-sm">Няма разходи за този месец.</p>
+            <p className="text-center text-zinc-500 py-20 text-sm flex-1">
+              Няма разходи за избрания период.
+            </p>
           ) : (
-            <div className="space-y-5">
-              {/* Donut отгоре с интерактивен център */}
-              <div className="h-52 relative">
+            <div className="space-y-6 flex-1 flex flex-col justify-between">
+              {/* По-голям и балансиран Donut */}
+              <div className="h-64 relative">
                 <ResponsiveContainer width="100%" height="100%">
                   <PieChart>
                     <Pie
                       data={analytics.catBreakdown}
                       dataKey="value"
                       nameKey="name"
-                      innerRadius={64}
-                      outerRadius={92}
+                      innerRadius={76}
+                      outerRadius={112}
                       paddingAngle={2.5}
                       stroke="none"
                       onMouseEnter={(_, idx) => setHoveredCatId(analytics.catBreakdown[idx]?.id ?? null)}
@@ -434,30 +584,33 @@ export default function DashboardPage() {
                         <Cell
                           key={entry.id}
                           fill={entry.color}
-                          opacity={hoveredCatId && hoveredCatId !== entry.id ? 0.3 : 1}
+                          opacity={hoveredCatId && hoveredCatId !== entry.id ? 0.28 : 1}
                           className="transition-opacity duration-200 cursor-pointer"
                         />
                       ))}
                     </Pie>
                   </PieChart>
                 </ResponsiveContainer>
-                <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center text-center px-6">
+                <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center text-center px-8">
                   {hoveredItem ? (
                     <>
-                      <span className="text-xs text-zinc-400 truncate max-w-[120px]">
+                      <span className="text-xs text-zinc-400 max-w-[140px] truncate">
                         {hoveredItem.icon} {hoveredItem.name}
                       </span>
-                      <span className="text-lg font-bold text-white tabular-nums">
+                      <span className="text-xl font-bold text-white tabular-nums mt-0.5">
                         {fmtEur(hoveredItem.value)}
                       </span>
-                      <span className="text-[11px] font-medium" style={{ color: hoveredItem.color }}>
-                        {analytics.expense > 0 ? Math.round((hoveredItem.value / analytics.expense) * 100) : 0}%
+                      <span className="text-xs font-semibold" style={{ color: hoveredItem.color }}>
+                        {analytics.expense > 0
+                          ? Math.round((hoveredItem.value / analytics.expense) * 100)
+                          : 0}
+                        %
                       </span>
                     </>
                   ) : (
                     <>
-                      <span className="text-[11px] text-zinc-400">Общо разходи</span>
-                      <span className="text-lg font-bold text-white tabular-nums">
+                      <span className="text-xs text-zinc-400">Общо разходи</span>
+                      <span className="text-xl font-bold text-white tabular-nums mt-0.5">
                         {fmtEur(analytics.expense)}
                       </span>
                     </>
@@ -465,10 +618,11 @@ export default function DashboardPage() {
                 </div>
               </div>
 
-              {/* Чист пълен списък без скролбар и без рязане на текст */}
+              {/* Списък без рязане на имена на категории */}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                 {analytics.catBreakdown.map((item) => {
-                  const pct = analytics.expense > 0 ? Math.round((item.value / analytics.expense) * 100) : 0;
+                  const pct =
+                    analytics.expense > 0 ? Math.round((item.value / analytics.expense) * 100) : 0;
                   const hasSubs = item.subList.length > 0;
                   const isOpen = expandedCatId === item.id;
                   const isHovered = hoveredCatId === item.id;
@@ -497,7 +651,7 @@ export default function DashboardPage() {
                             >
                               {item.icon}
                             </span>
-                            <span className="text-sm font-medium text-zinc-100 truncate">
+                            <span className="text-xs sm:text-sm font-medium text-zinc-100 leading-tight">
                               {item.name}
                             </span>
                             {hasSubs && (
@@ -509,7 +663,7 @@ export default function DashboardPage() {
                             )}
                           </div>
                           <div className="text-right shrink-0">
-                            <span className="text-sm font-semibold text-white tabular-nums">
+                            <span className="text-xs sm:text-sm font-semibold text-white tabular-nums">
                               {fmtEur(item.value)}
                             </span>
                             <span className="ml-1.5 text-[11px] text-zinc-400 tabular-nums">{pct}%</span>
@@ -527,9 +681,14 @@ export default function DashboardPage() {
                       {isOpen && hasSubs && (
                         <div className="px-4 pb-3 pt-2 grid grid-cols-1 sm:grid-cols-2 gap-1.5 border-t border-white/[0.06] bg-black/25">
                           {item.subList.map((sub) => (
-                            <div key={sub.id} className="flex justify-between text-xs text-zinc-300 px-2 py-1 rounded-lg bg-white/[0.03]">
+                            <div
+                              key={sub.id}
+                              className="flex justify-between text-xs text-zinc-300 px-2 py-1 rounded-lg bg-white/[0.03]"
+                            >
                               <span>↳ {sub.name}</span>
-                              <span className="font-semibold tabular-nums text-white">{fmtEur(sub.value)}</span>
+                              <span className="font-semibold tabular-nums text-white">
+                                {fmtEur(sub.value)}
+                              </span>
                             </div>
                           ))}
                         </div>
@@ -542,11 +701,13 @@ export default function DashboardPage() {
           )}
         </div>
 
-        {/* Дясна колона: 6-месечен тренд + Последни записи */}
-        <div className="lg:col-span-5 space-y-5">
+        {/* Дясна колона: Тренд + Последни записи */}
+        <div className="lg:col-span-5 flex flex-col gap-5">
           <div className="rounded-3xl bg-white/[0.03] border border-white/[0.07] p-6">
             <div className="flex items-center justify-between mb-4">
-              <h2 className="text-base font-semibold text-white">6-месечен тренд</h2>
+              <h2 className="text-base font-semibold text-white">
+                {periodMode === 'ytd' ? 'Годишен тренд (12 мес.)' : '6-месечен тренд'}
+              </h2>
               <div className="flex items-center gap-3 text-[11px] text-zinc-400">
                 <span className="flex items-center gap-1">
                   <span className="w-2 h-2 rounded-full bg-emerald-400" /> Приходи
@@ -558,9 +719,9 @@ export default function DashboardPage() {
             </div>
             <div className="h-44">
               <ResponsiveContainer width="100%" height="100%">
-                <BarChart data={analytics.sixMonthData} barGap={4}>
+                <BarChart data={analytics.trendData} barGap={3}>
                   <CartesianGrid strokeDasharray="3 3" stroke="rgba(255,255,255,0.05)" vertical={false} />
-                  <XAxis dataKey="label" tick={{ fill: '#a1a1aa', fontSize: 12 }} axisLine={false} tickLine={false} />
+                  <XAxis dataKey="label" tick={{ fill: '#a1a1aa', fontSize: 11 }} axisLine={false} tickLine={false} />
                   <YAxis hide />
                   <Tooltip
                     formatter={(v) => fmtEur(Number(v ?? 0))}
@@ -571,14 +732,14 @@ export default function DashboardPage() {
                       borderRadius: 14,
                     }}
                   />
-                  <Bar dataKey="income" name="Приходи" fill="#34d399" radius={[6, 6, 0, 0]} maxBarSize={18} />
-                  <Bar dataKey="expense" name="Разходи" fill="#fb7185" radius={[6, 6, 0, 0]} maxBarSize={18} />
+                  <Bar dataKey="income" name="Приходи" fill="#34d399" radius={[5, 5, 0, 0]} maxBarSize={16} />
+                  <Bar dataKey="expense" name="Разходи" fill="#fb7185" radius={[5, 5, 0, 0]} maxBarSize={16} />
                 </BarChart>
               </ResponsiveContainer>
             </div>
           </div>
 
-          <div className="rounded-3xl bg-white/[0.03] border border-white/[0.07] p-6">
+          <div className="rounded-3xl bg-white/[0.03] border border-white/[0.07] p-6 flex-1 flex flex-col">
             <div className="flex items-center justify-between mb-3">
               <h2 className="text-base font-semibold text-white">Последни записи</h2>
               <Link href="/transactions" className="text-xs text-emerald-400 hover:underline">
@@ -587,7 +748,7 @@ export default function DashboardPage() {
             </div>
 
             {recentTxs.length === 0 ? (
-              <p className="text-xs text-zinc-500 py-4 text-center">Няма записи за месеца.</p>
+              <p className="text-xs text-zinc-500 py-8 text-center">Няма записи за периода.</p>
             ) : (
               <div className="divide-y divide-white/[0.05]">
                 {recentTxs.map((tx) => {
@@ -631,7 +792,7 @@ export default function DashboardPage() {
                           tx.type === 'income' || tx.amount_eur < 0 ? 'text-emerald-400' : 'text-zinc-100'
                         }`}
                       >
-                        {tx.type === 'income' ? '+' : tx.amount_eur < 0 ? '+' : '-'}
+                        {tx.type === 'income' || tx.amount_eur < 0 ? '+' : '-'}
                         {fmtEur(Math.abs(Number(tx.amount_eur)))}
                       </span>
                     </div>
@@ -642,6 +803,19 @@ export default function DashboardPage() {
           </div>
         </div>
       </div>
+
+      {editingAccount && (
+        <BalanceEditModal
+          account={editingAccount}
+          onClose={() => setEditingAccount(null)}
+          onSaved={(msg) => {
+            setEditingAccount(null);
+            setToast(msg);
+            setTimeout(() => setToast(null), 3500);
+            setReloadKey((k) => k + 1);
+          }}
+        />
+      )}
     </div>
   );
 }
