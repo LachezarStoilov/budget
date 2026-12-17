@@ -12,6 +12,7 @@ import {
   Calendar,
   Pencil,
   Layers,
+  TrendingUp,
 } from 'lucide-react';
 import { createClient } from '@/lib/supabase/client';
 import { Account, Category, ProjectBudgetItem, Tag, fmtEur } from '@/lib/types';
@@ -27,7 +28,7 @@ const PROJECT_TYPES = [
 
 const BG_MONTHS_SHORT = ['Яну', 'Фев', 'Мар', 'Апр', 'Май', 'Юни', 'Юли', 'Авг', 'Сеп', 'Окт', 'Ное', 'Дек'];
 
-function formatMonth(ym: string | null) {
+function formatMonth(ym: string | null | undefined) {
   if (!ym) return '—';
   const [y, m] = ym.split('-').map(Number);
   if (!y || !m) return ym;
@@ -46,6 +47,7 @@ interface ProjectTx {
 
 export default function ProjectsPage() {
   const supabase = useMemo(() => createClient(), []);
+  const [defaultYm, setDefaultYm] = useState('');
   const [householdId, setHouseholdId] = useState('');
   const [tags, setTags] = useState<Tag[]>([]);
   const [categories, setCategories] = useState<Category[]>([]);
@@ -66,8 +68,8 @@ export default function ProjectsPage() {
   const [newName, setNewName] = useState('');
   const [newType, setNewType] = useState('trip');
   const [newBudget, setNewBudget] = useState('');
-  const [newStart, setNewStart] = useState('');
-  const [newEnd, setNewEnd] = useState('');
+  const [newIncludeCf, setNewIncludeCf] = useState(true);
+  const [newCfMonth, setNewCfMonth] = useState('');
 
   // Редакция на бюджет на избрания проект
   const [editingBudget, setEditingBudget] = useState(false);
@@ -78,13 +80,18 @@ export default function ProjectsPage() {
   const [itemMonth, setItemMonth] = useState('');
   const [itemAmount, setItemAmount] = useState('');
   const [itemCatId, setItemCatId] = useState('');
+  const [itemIncludeCf, setItemIncludeCf] = useState(true);
 
   useEffect(() => {
     const now = new Date();
-    setItemMonth(`${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`);
+    const ym = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+    const nextD = new Date(now.getFullYear(), now.getMonth() + 1, 1);
+    const nextYm = `${nextD.getFullYear()}-${String(nextD.getMonth() + 1).padStart(2, '0')}`;
+    setDefaultYm(nextYm);
+    setNewCfMonth(nextYm);
+    setItemMonth(ym);
   }, []);
 
-  // Зареждане на проекти + общи суми по тагове
   useEffect(() => {
     let active = true;
     async function load() {
@@ -104,7 +111,6 @@ export default function ProjectsPage() {
       const loadedTags = (tagRes.data ?? []) as Tag[];
       setTags(loadedTags);
 
-      // Изчисляваме похарченото за всички тагове (пагинирано, без 1000 лимит)
       const allLinks: { tag_id: string; transaction_id: string }[] = [];
       let from = 0;
       while (true) {
@@ -152,7 +158,6 @@ export default function ProjectsPage() {
     };
   }, [reloadKey, supabase]);
 
-  // Зареждане на детайли за избрания проект
   useEffect(() => {
     if (!selectedId) return;
     let active = true;
@@ -239,11 +244,12 @@ export default function ProjectsPage() {
     }
 
     const plannedSum = projectItems.reduce((s, i) => s + Number(i.amount_eur), 0);
+    const activeCfItemsCount = projectItems.filter((i) => i.include_in_cashflow !== false && i.planned_month).length;
     const catList = Array.from(byCat.values())
       .filter((x) => x.value !== 0)
       .sort((a, b) => b.value - a.value);
 
-    return { realSpent, plannedSum, catList };
+    return { realSpent, plannedSum, activeCfItemsCount, catList };
   }, [projectTxs, projectItems, catById]);
 
   function typeMeta(typeId: string) {
@@ -269,8 +275,8 @@ export default function ProjectsPage() {
           is_active: true,
           is_project: true,
           budget_eur: budgetVal && !isNaN(budgetVal) ? budgetVal : null,
-          start_date: newStart || null,
-          end_date: newEnd || null,
+          include_in_cashflow: newIncludeCf,
+          cashflow_month: newIncludeCf ? newCfMonth || defaultYm : null,
           status: 'active',
         },
         { onConflict: 'household_id,name' }
@@ -282,10 +288,8 @@ export default function ProjectsPage() {
 
     setNewName('');
     setNewBudget('');
-    setNewStart('');
-    setNewEnd('');
     setShowCreate(false);
-    notify(`Проект #${clean} е готов.`);
+    notify(`Проект #${clean} е създаден.`);
     setReloadKey((k) => k + 1);
     if (data) setSelectedId(data.id);
   }
@@ -323,10 +327,30 @@ export default function ProjectsPage() {
     }
   }
 
+  async function handleUpdateProjectCashflow(include: boolean, month: string | null) {
+    if (!selectedProject) return;
+    const targetMonth = include ? month || selectedProject.cashflow_month || defaultYm : selectedProject.cashflow_month;
+    const { error } = await supabase
+      .from('tags')
+      .update({ include_in_cashflow: include, cashflow_month: targetMonth })
+      .eq('id', selectedProject.id);
+
+    if (!error) {
+      notify(
+        include
+          ? `Включен в Cash Flow за ${formatMonth(targetMonth)}.`
+          : 'Изваден от Cash Flow прогнозата.'
+      );
+      setReloadKey((k) => k + 1);
+    }
+  }
+
   async function handleToggleStatus() {
     if (!selectedProject) return;
     const nextStatus = selectedProject.status === 'completed' ? 'active' : 'completed';
-    await supabase.from('tags').update({ status: nextStatus }).eq('id', selectedProject.id);
+    const updates: Record<string, unknown> = { status: nextStatus };
+    if (nextStatus === 'completed') updates.include_in_cashflow = false;
+    await supabase.from('tags').update(updates).eq('id', selectedProject.id);
     notify(nextStatus === 'completed' ? 'Проектът е маркиран като приключен.' : 'Проектът е отново активен.');
     setReloadKey((k) => k + 1);
   }
@@ -344,12 +368,21 @@ export default function ProjectsPage() {
       planned_month: itemMonth || null,
       amount_eur: amt,
       category_id: itemCatId || null,
+      include_in_cashflow: itemIncludeCf,
     });
 
     if (error) return alert('Грешка: ' + error.message);
     setItemTitle('');
     setItemAmount('');
     notify('Планираното перо е добавено.');
+    setReloadKey((k) => k + 1);
+  }
+
+  async function handleToggleItemCf(item: ProjectBudgetItem) {
+    await supabase
+      .from('project_budget_items')
+      .update({ include_in_cashflow: !(item.include_in_cashflow !== false) })
+      .eq('id', item.id);
     setReloadKey((k) => k + 1);
   }
 
@@ -399,11 +432,7 @@ export default function ProjectsPage() {
                   </span>
                 )}
               </div>
-              <p className="text-xs text-zinc-400 mt-0.5">
-                {meta.label}
-                {selectedProject.start_date ? ` • ${selectedProject.start_date}` : ''}
-                {selectedProject.end_date ? ` → ${selectedProject.end_date}` : ''}
-              </p>
+              <p className="text-xs text-zinc-400 mt-0.5">{meta.label}</p>
             </div>
           </div>
 
@@ -417,7 +446,46 @@ export default function ProjectsPage() {
           </button>
         </div>
 
-        {/* KPI КАРТИ НА ПРОЕКТА */}
+        {/* CASH FLOW ИНТЕГРАЦИЯ НА ПРОЕКТА (ЧАВКА + МЕСЕЦ-ПАДЕЖ) */}
+        <div className="rounded-3xl bg-gradient-to-r from-emerald-500/[0.08] via-violet-500/[0.07] to-transparent border border-emerald-500/25 p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <label className="flex items-start gap-3 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={Boolean(selectedProject.include_in_cashflow)}
+              onChange={(e) =>
+                handleUpdateProjectCashflow(e.target.checked, selectedProject.cashflow_month ?? defaultYm)
+              }
+              className="accent-emerald-400 w-4 h-4 mt-0.5 shrink-0"
+            />
+            <div>
+              <p className="text-sm font-semibold text-white flex items-center gap-1.5">
+                <TrendingUp className="w-4 h-4 text-emerald-400" />
+                Включи проекта в Cash Flow прогнозата
+              </p>
+              <p className="text-xs text-zinc-400 mt-0.5">
+                {projectAnalytics.activeCfItemsCount > 0
+                  ? `Активни са ${projectAnalytics.activeCfItemsCount} разписани пера отдолу — те влизат в точните си месеци без двойно броене.`
+                  : remaining != null
+                  ? `В избрания месец ще влезе оставащият бюджет (${fmtEur(Math.max(0, remaining))}).`
+                  : 'Задай бюджет на проекта или разпиши пера по месеци отдолу.'}
+              </p>
+            </div>
+          </label>
+
+          {selectedProject.include_in_cashflow && projectAnalytics.activeCfItemsCount === 0 && (
+            <div className="flex items-center gap-2 shrink-0">
+              <span className="text-xs text-zinc-400">Месец падеж:</span>
+              <input
+                type="month"
+                value={selectedProject.cashflow_month ?? defaultYm}
+                onChange={(e) => handleUpdateProjectCashflow(true, e.target.value)}
+                className="rounded-xl bg-[#12151f] border border-emerald-400/40 px-3 py-1.5 text-xs font-semibold text-white outline-none"
+              />
+            </div>
+          )}
+        </div>
+
+        {/* KPI КАРТИ */}
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
           <div className="rounded-3xl bg-white/[0.03] border border-white/[0.07] p-5">
             <div className="flex items-center justify-between">
@@ -429,7 +497,6 @@ export default function ProjectsPage() {
                   setEditingBudget((v) => !v);
                 }}
                 className="text-zinc-500 hover:text-emerald-400"
-                title="Редактирай бюджет"
               >
                 <Pencil className="w-3.5 h-3.5" />
               </button>
@@ -527,14 +594,15 @@ export default function ProjectsPage() {
           </div>
         )}
 
-        {/* СРЕДЕН РЕД: ПЛАНИРАНИ ПЕРА + РАЗБИВКА ПО КАТЕГОРИИ */}
+        {/* ПЛАНИРАНИ ПЕРА + РАЗБИВКА ПО КАТЕГОРИИ */}
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
-          {/* Планирани пера (Билети, Хотел, Кола...) */}
           <div className="lg:col-span-7 rounded-3xl bg-white/[0.03] border border-white/[0.07] p-6 space-y-4">
             <div className="flex items-center justify-between">
               <div>
                 <h2 className="text-base font-semibold text-white">Планиран бюджет по пера</h2>
-                <p className="text-xs text-zinc-400">Разпиши очакваните разходи по месеци</p>
+                <p className="text-xs text-zinc-400">
+                  Сложи чавка „CF“, за да влезе конкретното перо в Cash Flow за избрания месец
+                </p>
               </div>
               <Calendar className="w-4 h-4 text-violet-400" />
             </div>
@@ -546,6 +614,7 @@ export default function ProjectsPage() {
                     <tr className="border-b border-white/[0.08] text-zinc-400">
                       <th className="py-2">Разход</th>
                       <th className="py-2">Месец</th>
+                      <th className="py-2 text-center">CF</th>
                       <th className="py-2 text-right">Сума</th>
                       <th className="py-2 w-8" />
                     </tr>
@@ -553,6 +622,7 @@ export default function ProjectsPage() {
                   <tbody className="divide-y divide-white/[0.05]">
                     {projectItems.map((it) => {
                       const cat = it.category_id ? catById.get(it.category_id) : undefined;
+                      const inCf = it.include_in_cashflow !== false;
                       return (
                         <tr key={it.id} className="hover:bg-white/[0.02]">
                           <td className="py-2.5">
@@ -560,6 +630,15 @@ export default function ProjectsPage() {
                             {cat && <p className="text-[11px] text-zinc-500">{cat.icon} {cat.name}</p>}
                           </td>
                           <td className="py-2.5 text-zinc-400">{formatMonth(it.planned_month)}</td>
+                          <td className="py-2.5 text-center">
+                            <input
+                              type="checkbox"
+                              checked={inCf}
+                              onChange={() => handleToggleItemCf(it)}
+                              className="accent-emerald-400 w-3.5 h-3.5 cursor-pointer"
+                              title="Включи това перо в Cash Flow"
+                            />
+                          </td>
                           <td className="py-2.5 text-right font-semibold text-white tabular-nums">
                             {fmtEur(Number(it.amount_eur))}
                           </td>
@@ -584,53 +663,62 @@ export default function ProjectsPage() {
               </p>
             )}
 
-            <form onSubmit={handleAddBudgetItem} className="pt-3 border-t border-white/[0.06] grid grid-cols-12 gap-2">
-              <input
-                type="text"
-                required
-                placeholder="Перо (напр. Хотел)"
-                value={itemTitle}
-                onChange={(e) => setItemTitle(e.target.value)}
-                className="col-span-12 sm:col-span-4 rounded-xl bg-white/[0.04] border border-white/[0.08] px-3 py-2 text-xs text-white outline-none"
-              />
-              <input
-                type="month"
-                value={itemMonth}
-                onChange={(e) => setItemMonth(e.target.value)}
-                className="col-span-6 sm:col-span-3 rounded-xl bg-white/[0.04] border border-white/[0.08] px-2.5 py-2 text-xs text-white outline-none"
-              />
-              <input
-                type="text"
-                inputMode="decimal"
-                required
-                placeholder="Сума €"
-                value={itemAmount}
-                onChange={(e) => setItemAmount(e.target.value)}
-                className="col-span-6 sm:col-span-2 rounded-xl bg-white/[0.04] border border-white/[0.08] px-2.5 py-2 text-xs text-white outline-none"
-              />
-              <select
-                value={itemCatId}
-                onChange={(e) => setItemCatId(e.target.value)}
-                className="col-span-8 sm:col-span-2 rounded-xl bg-[#12151f] border border-white/[0.08] px-2 py-2 text-xs text-zinc-300"
-              >
-                <option value="">Категория</option>
-                {expenseCats.map((c) => (
-                  <option key={c.id} value={c.id}>
-                    {c.name}
-                  </option>
-                ))}
-              </select>
-              <button
-                type="submit"
-                className="col-span-4 sm:col-span-1 rounded-xl bg-violet-500 hover:bg-violet-400 text-white flex items-center justify-center py-2"
-                title="Добави перо"
-              >
-                <Plus className="w-4 h-4" />
-              </button>
+            <form onSubmit={handleAddBudgetItem} className="pt-3 border-t border-white/[0.06] space-y-2.5">
+              <div className="grid grid-cols-12 gap-2">
+                <input
+                  type="text"
+                  required
+                  placeholder="Перо (напр. Хотел)"
+                  value={itemTitle}
+                  onChange={(e) => setItemTitle(e.target.value)}
+                  className="col-span-12 sm:col-span-4 rounded-xl bg-white/[0.04] border border-white/[0.08] px-3 py-2 text-xs text-white outline-none"
+                />
+                <input
+                  type="month"
+                  value={itemMonth}
+                  onChange={(e) => setItemMonth(e.target.value)}
+                  className="col-span-6 sm:col-span-3 rounded-xl bg-white/[0.04] border border-white/[0.08] px-2.5 py-2 text-xs text-white outline-none"
+                />
+                <input
+                  type="text"
+                  inputMode="decimal"
+                  required
+                  placeholder="Сума €"
+                  value={itemAmount}
+                  onChange={(e) => setItemAmount(e.target.value)}
+                  className="col-span-6 sm:col-span-2 rounded-xl bg-white/[0.04] border border-white/[0.08] px-2.5 py-2 text-xs text-white outline-none"
+                />
+                <select
+                  value={itemCatId}
+                  onChange={(e) => setItemCatId(e.target.value)}
+                  className="col-span-9 sm:col-span-2 rounded-xl bg-[#12151f] border border-white/[0.08] px-2 py-2 text-xs text-zinc-300"
+                >
+                  <option value="">Кат.</option>
+                  {expenseCats.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.name}
+                    </option>
+                  ))}
+                </select>
+                <button
+                  type="submit"
+                  className="col-span-3 sm:col-span-1 rounded-xl bg-violet-500 hover:bg-violet-400 text-white flex items-center justify-center py-2"
+                >
+                  <Plus className="w-4 h-4" />
+                </button>
+              </div>
+              <label className="inline-flex items-center gap-2 text-[11px] text-zinc-400 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={itemIncludeCf}
+                  onChange={(e) => setItemIncludeCf(e.target.checked)}
+                  className="accent-emerald-400"
+                />
+                Включи новото перо в Cash Flow за избрания месец
+              </label>
             </form>
           </div>
 
-          {/* Разходи по категории */}
           <div className="lg:col-span-5 rounded-3xl bg-white/[0.03] border border-white/[0.07] p-6 space-y-4">
             <div className="flex items-center justify-between">
               <h2 className="text-base font-semibold text-white">Реално по категории</h2>
@@ -670,7 +758,7 @@ export default function ProjectsPage() {
           </div>
         </div>
 
-        {/* ИСТОРИЯ НА ВСИЧКИ ПЛАЩАНИЯ ПО ПРОЕКТА */}
+        {/* ИСТОРИЯ НА ПЛАЩАНИЯТА */}
         <div className="rounded-3xl bg-white/[0.03] border border-white/[0.07] p-6 space-y-3">
           <h2 className="text-base font-semibold text-white">
             История на плащанията ({projectTxs.length})
@@ -757,14 +845,14 @@ export default function ProjectsPage() {
         </button>
       </div>
 
-      {/* ФОРМА ЗА НОВ ПРОЕКТ */}
+      {/* ФОРМА ЗА НОВ ПРОЕКТ (С ЧАВКА ЗА CASH FLOW + МЕСЕЦ) */}
       {showCreate && (
         <form
           onSubmit={handleCreateProject}
           className="rounded-3xl bg-white/[0.04] border border-violet-500/30 p-6 space-y-4"
         >
           <h2 className="text-base font-semibold text-white">Създай нов проект</h2>
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
             <input
               type="text"
               required
@@ -792,19 +880,32 @@ export default function ProjectsPage() {
               onChange={(e) => setNewBudget(e.target.value)}
               className="rounded-2xl bg-white/[0.05] border border-white/[0.1] px-3.5 py-2.5 text-sm text-white outline-none"
             />
-            <input
-              type="date"
-              value={newStart}
-              onChange={(e) => setNewStart(e.target.value)}
-              className="rounded-2xl bg-white/[0.05] border border-white/[0.1] px-3 py-2.5 text-xs text-zinc-300"
-              title="Начална дата"
-            />
             <button
               type="submit"
               className="rounded-2xl bg-emerald-500 hover:bg-emerald-400 text-zinc-950 font-bold text-sm py-2.5 transition"
             >
               Създай проект
             </button>
+          </div>
+
+          <div className="flex flex-col sm:flex-row sm:items-center gap-3 pt-2 border-t border-white/[0.07]">
+            <label className="inline-flex items-center gap-2 text-xs text-zinc-200 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={newIncludeCf}
+                onChange={(e) => setNewIncludeCf(e.target.checked)}
+                className="accent-emerald-400 w-4 h-4"
+              />
+              Добави в Cash Flow прогнозата за:
+            </label>
+            {newIncludeCf && (
+              <input
+                type="month"
+                value={newCfMonth}
+                onChange={(e) => setNewCfMonth(e.target.value)}
+                className="rounded-xl bg-[#12151f] border border-emerald-400/40 px-3 py-1.5 text-xs text-white outline-none"
+              />
+            )}
           </div>
         </form>
       )}
@@ -858,11 +959,18 @@ export default function ProjectsPage() {
                       </p>
                     </div>
                   </div>
-                  {p.status === 'completed' && (
-                    <span className="text-[10px] px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300">
-                      Готов
-                    </span>
-                  )}
+                  <div className="flex flex-col items-end gap-1">
+                    {p.status === 'completed' && (
+                      <span className="text-[10px] px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300">
+                        Готов
+                      </span>
+                    )}
+                    {p.include_in_cashflow && p.status !== 'completed' && (
+                      <span className="text-[10px] px-2 py-0.5 rounded-full bg-emerald-500/15 border border-emerald-400/30 text-emerald-300">
+                        CF: {formatMonth(p.cashflow_month)}
+                      </span>
+                    )}
+                  </div>
                 </div>
 
                 <div>
@@ -895,7 +1003,6 @@ export default function ProjectsPage() {
         </div>
       )}
 
-      {/* ПРЕВЪРНИ СЪЩЕСТВУВАЩ #ТАГ В ПРОЕКТ */}
       {plainTags.length > 0 && (
         <div className="rounded-3xl bg-white/[0.02] border border-white/[0.06] p-5 space-y-3">
           <div className="flex items-center gap-2">

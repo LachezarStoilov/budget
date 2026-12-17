@@ -31,6 +31,19 @@ export interface Tag {
   start_date?: string | null;
   end_date?: string | null;
   status?: 'active' | 'completed';
+  include_in_cashflow?: boolean;
+  cashflow_month?: string | null; // 'YYYY-MM'
+}
+
+export interface ProjectBudgetItem {
+  id: string;
+  household_id: string;
+  tag_id: string;
+  title: string;
+  category_id: string | null;
+  planned_month: string | null; // 'YYYY-MM'
+  amount_eur: number;
+  include_in_cashflow?: boolean;
 }
 
 export interface NoteSuggestion {
@@ -41,13 +54,6 @@ export interface NoteSuggestion {
   freq: number;
 }
 
-export function fmtEur(val: number) {
-  return new Intl.NumberFormat('bg-BG', {
-    style: 'currency',
-    currency: 'EUR',
-    minimumFractionDigits: 2,
-  }).format(val);
-}
 export interface RecurringRule {
   id: string;
   household_id: string;
@@ -63,6 +69,17 @@ export interface RecurringRule {
   end_date: string | null;
   is_active: boolean;
   last_paid_month: string | null;
+}
+
+export interface RecurringOccurrence {
+  id: string;
+  household_id: string;
+  recurring_rule_id: string;
+  due_date: string; // 'YYYY-MM-DD'
+  year_month: string; // 'YYYY-MM'
+  expected_amount: number;
+  status: 'scheduled' | 'paid' | 'skipped';
+  transaction_id: string | null;
 }
 
 export interface CashflowPlan {
@@ -90,12 +107,41 @@ export interface MonthlyClosure {
   closed_at: string;
 }
 
-export interface ProjectBudgetItem {
+export interface MonthlyClosureAccount {
+  id: string;
+  closure_id: string;
+  household_id: string;
+  account_id: string;
+  opening_balance: number;
+  closing_balance: number;
+  reconciled_diff: number;
+}
+
+export interface CategoryBudget {
   id: string;
   household_id: string;
-  tag_id: string;
-  title: string;
-  category_id: string | null;
-  planned_month: string | null;
-  amount_eur: number;
-  }
+  category_id: string;
+  group_name: string | null;
+  year_month: string;
+  limit_eur: number;
+}
+
+export interface SavingsGoal {
+  id: string;
+  household_id: string;
+  name: string;
+  target_eur: number;
+  current_eur: number;
+  deadline: string | null;
+  icon: string;
+  color: string;
+  is_completed: boolean;
+}
+
+export function fmtEur(val: number) {
+  return new Intl.NumberFormat('bg-BG', {
+    style: 'currency',
+    currency: 'EUR',
+    minimumFractionDigits: 2,
+  }).format(val);
+}
