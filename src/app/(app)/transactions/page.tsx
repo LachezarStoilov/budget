@@ -5,6 +5,7 @@ import {
   Search,
   ChevronLeft,
   ChevronRight,
+  ChevronDown,
   Trash2,
   Tag as TagIcon,
   Calendar,
@@ -13,6 +14,7 @@ import {
   Pencil,
   Check,
   RotateCcw,
+  Split,
 } from 'lucide-react';
 import { createClient } from '@/lib/supabase/client';
 import { Account, Category, Tag, fmtEur } from '@/lib/types';
@@ -27,6 +29,7 @@ interface FullTx {
   category_id: string | null;
   note: string | null;
   is_refund: boolean;
+  split_group_id: string | null;
   transaction_tags?: { tag_id: string; tags: { id: string; name: string; color: string } | null }[];
 }
 
@@ -36,7 +39,7 @@ function toLocalDateTimeInput(iso: string) {
 }
 
 const TX_SELECT =
-  'id, occurred_at, type, amount_eur, account_id, to_account_id, category_id, note, is_refund, transaction_tags(tag_id, tags(id, name, color))';
+  'id, occurred_at, type, amount_eur, account_id, to_account_id, category_id, note, is_refund, split_group_id, transaction_tags(tag_id, tags(id, name, color))';
 
 export default function TransactionsPage() {
   const supabase = useMemo(() => createClient(), []);
@@ -48,6 +51,7 @@ export default function TransactionsPage() {
   const [selectedCatId, setSelectedCatId] = useState('');
   const [selectedTagId, setSelectedTagId] = useState('');
   const [allTimeLimit, setAllTimeLimit] = useState(300);
+  const [expandedSplitId, setExpandedSplitId] = useState<string | null>(null);
 
   const [accounts, setAccounts] = useState<Account[]>([]);
   const [categories, setCategories] = useState<Category[]>([]);
@@ -580,91 +584,195 @@ export default function TransactionsPage() {
               </div>
 
               <div className="divide-y divide-white/[0.05]">
-                {day.items.map((tx) => {
-                  const cat = tx.category_id ? catById.get(tx.category_id) : undefined;
-                  const parent = cat?.parent_id ? catById.get(cat.parent_id) : cat;
-                  const acc = accById.get(tx.account_id);
-                  const toAcc = tx.to_account_id ? accById.get(tx.to_account_id) : undefined;
-                  const timeStr = new Date(tx.occurred_at).toLocaleTimeString('bg-BG', {
-                    hour: '2-digit',
-                    minute: '2-digit',
-                  });
-                  const txTags = (tx.transaction_tags ?? [])
-                    .map((x) => x.tags)
-                    .filter((t): t is { id: string; name: string; color: string } => Boolean(t));
+                {(() => {
+                  const entries: (
+                    | { kind: 'single'; tx: FullTx }
+                    | { kind: 'split'; groupId: string; items: FullTx[] }
+                  )[] = [];
+                  const seenGroups = new Set<string>();
 
-                  return (
-                    <div
-                      key={tx.id}
-                      onClick={() => openEditModal(tx)}
-                      className="px-5 py-3.5 flex items-center justify-between gap-3 hover:bg-white/[0.04] cursor-pointer group transition"
-                    >
-                      <div className="flex items-center gap-3.5 min-w-0">
-                        <span
-                          className="w-10 h-10 rounded-xl flex items-center justify-center text-base shrink-0"
-                          style={{ backgroundColor: `${parent?.color ?? '#38bdf8'}22` }}
-                        >
-                          {tx.type === 'transfer' ? (
-                            <ArrowRightLeft className="w-4 h-4 text-sky-400" />
-                          ) : (
-                            parent?.icon ?? '💳'
-                          )}
-                        </span>
+                  for (const tx of day.items) {
+                    if (tx.split_group_id) {
+                      if (seenGroups.has(tx.split_group_id)) continue;
+                      const members = day.items.filter((x) => x.split_group_id === tx.split_group_id);
+                      if (members.length > 1) {
+                        seenGroups.add(tx.split_group_id);
+                        entries.push({ kind: 'split', groupId: tx.split_group_id, items: members });
+                        continue;
+                      }
+                    }
+                    entries.push({ kind: 'single', tx });
+                  }
 
-                        <div className="min-w-0">
-                          <div className="flex items-center gap-2">
-                            <p className="text-sm font-medium text-zinc-100 truncate">
-                              {tx.type === 'transfer'
-                                ? `${acc?.name ?? ''} → ${toAcc?.name ?? ''}`
-                                : tx.note || cat?.name || 'Корекция на салдо'}
-                            </p>
-                            <Pencil className="w-3 h-3 text-zinc-500 opacity-0 group-hover:opacity-100 transition shrink-0" />
-                          </div>
+                  const renderRow = (tx: FullTx, nested = false) => {
+                    const cat = tx.category_id ? catById.get(tx.category_id) : undefined;
+                    const parent = cat?.parent_id ? catById.get(cat.parent_id) : cat;
+                    const acc = accById.get(tx.account_id);
+                    const toAcc = tx.to_account_id ? accById.get(tx.to_account_id) : undefined;
+                    const timeStr = new Date(tx.occurred_at).toLocaleTimeString('bg-BG', {
+                      hour: '2-digit',
+                      minute: '2-digit',
+                    });
+                    const txTags = (tx.transaction_tags ?? [])
+                      .map((x) => x.tags)
+                      .filter((t): t is { id: string; name: string; color: string } => Boolean(t));
 
-                          <div className="flex items-center gap-1.5 text-xs text-zinc-400 flex-wrap mt-0.5">
-                            {cat && (
-                              <span className="text-zinc-300">
-                                {parent && parent.id !== cat.id ? `${parent.name} › ${cat.name}` : cat.name}
-                              </span>
+                    return (
+                      <div
+                        key={tx.id}
+                        onClick={() => openEditModal(tx)}
+                        className={`${
+                          nested ? 'pl-12 pr-5 py-2.5 bg-black/25' : 'px-5 py-3.5'
+                        } flex items-center justify-between gap-3 hover:bg-white/[0.04] cursor-pointer group transition`}
+                      >
+                        <div className="flex items-center gap-3.5 min-w-0">
+                          <span
+                            className={`${
+                              nested ? 'w-8 h-8 text-sm' : 'w-10 h-10 text-base'
+                            } rounded-xl flex items-center justify-center shrink-0`}
+                            style={{ backgroundColor: `${parent?.color ?? '#38bdf8'}22` }}
+                          >
+                            {tx.type === 'transfer' ? (
+                              <ArrowRightLeft className="w-4 h-4 text-sky-400" />
+                            ) : (
+                              parent?.icon ?? '💳'
                             )}
-                            {tx.type !== 'transfer' && acc && (
-                              <>
-                                <span>•</span>
-                                <span>{acc.name}</span>
-                              </>
-                            )}
-                            <span>•</span>
-                            <span className="text-zinc-500">{timeStr}</span>
-                            {txTags.map((tg) => (
-                              <span
-                                key={tg.id}
-                                className="px-1.5 py-0.5 rounded-full bg-violet-500/20 text-violet-300 text-[11px]"
-                              >
-                                #{tg.name}
-                              </span>
-                            ))}
+                          </span>
+
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-2">
+                              <p className="text-sm font-medium text-zinc-100 truncate">
+                                {tx.type === 'transfer'
+                                  ? `${acc?.name ?? ''} → ${toAcc?.name ?? ''}`
+                                  : tx.note || cat?.name || 'Корекция на салдо'}
+                              </p>
+                              <Pencil className="w-3 h-3 text-zinc-500 opacity-0 group-hover:opacity-100 transition shrink-0" />
+                            </div>
+
+                            <div className="flex items-center gap-1.5 text-xs text-zinc-400 flex-wrap mt-0.5">
+                              {cat && (
+                                <span className="text-zinc-300">
+                                  {parent && parent.id !== cat.id ? `${parent.name} › ${cat.name}` : cat.name}
+                                </span>
+                              )}
+                              {!nested && tx.type !== 'transfer' && acc && (
+                                <>
+                                  <span>•</span>
+                                  <span>{acc.name}</span>
+                                </>
+                              )}
+                              {!nested && (
+                                <>
+                                  <span>•</span>
+                                  <span className="text-zinc-500">{timeStr}</span>
+                                </>
+                              )}
+                              {!nested &&
+                                txTags.map((tg) => (
+                                  <span
+                                    key={tg.id}
+                                    className="px-1.5 py-0.5 rounded-full bg-violet-500/20 text-violet-300 text-[11px]"
+                                  >
+                                    #{tg.name}
+                                  </span>
+                                ))}
+                            </div>
                           </div>
                         </div>
-                      </div>
 
-                      <span
-                        className={`text-sm font-semibold tabular-nums shrink-0 ${
-                          tx.type === 'transfer'
-                            ? 'text-sky-400'
+                        <span
+                          className={`text-sm font-semibold tabular-nums shrink-0 ${
+                            tx.type === 'transfer'
+                              ? 'text-sky-400'
+                              : tx.type === 'income' || tx.amount_eur < 0
+                              ? 'text-emerald-400'
+                              : 'text-zinc-100'
+                          }`}
+                        >
+                          {tx.type === 'transfer'
+                            ? fmtEur(Math.abs(Number(tx.amount_eur)))
                             : tx.type === 'income' || tx.amount_eur < 0
-                            ? 'text-emerald-400'
-                            : 'text-zinc-100'
-                        }`}
-                      >
-                        {tx.type === 'transfer'
-                          ? fmtEur(Math.abs(Number(tx.amount_eur)))
-                          : tx.type === 'income' || tx.amount_eur < 0
-                          ? `+${fmtEur(Math.abs(Number(tx.amount_eur)))}`
-                          : `-${fmtEur(Math.abs(Number(tx.amount_eur)))}`}
-                      </span>
-                    </div>
-                  );
-                })}
+                            ? `+${fmtEur(Math.abs(Number(tx.amount_eur)))}`
+                            : `-${fmtEur(Math.abs(Number(tx.amount_eur)))}`}
+                        </span>
+                      </div>
+                    );
+                  };
+
+                  return entries.map((entry) => {
+                    if (entry.kind === 'single') return renderRow(entry.tx, false);
+
+                    const first = entry.items[0];
+                    const total = entry.items.reduce((s, x) => s + Number(x.amount_eur), 0);
+                    const acc = accById.get(first.account_id);
+                    const isOpen = expandedSplitId === entry.groupId;
+                    const groupTitle = (first.note ?? 'Разделена покупка').split(' — ')[0];
+                    const timeStr = new Date(first.occurred_at).toLocaleTimeString('bg-BG', {
+                      hour: '2-digit',
+                      minute: '2-digit',
+                    });
+                    const groupTags = (first.transaction_tags ?? [])
+                      .map((x) => x.tags)
+                      .filter((t): t is { id: string; name: string; color: string } => Boolean(t));
+                    const isPositive = first.type === 'income' || total < 0;
+
+                    return (
+                      <div key={entry.groupId}>
+                        <div
+                          onClick={() => setExpandedSplitId(isOpen ? null : entry.groupId)}
+                          className="px-5 py-3.5 flex items-center justify-between gap-3 hover:bg-white/[0.04] cursor-pointer transition"
+                        >
+                          <div className="flex items-center gap-3.5 min-w-0">
+                            <span className="w-10 h-10 rounded-xl bg-amber-500/15 flex items-center justify-center shrink-0">
+                              <Split className="w-4 h-4 text-amber-400" />
+                            </span>
+                            <div className="min-w-0">
+                              <div className="flex items-center gap-2 flex-wrap">
+                                <p className="text-sm font-medium text-white truncate">{groupTitle}</p>
+                                <span className="px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-300 text-[10px] font-semibold">
+                                  Split • {entry.items.length} кат.
+                                </span>
+                                <ChevronDown
+                                  className={`w-3.5 h-3.5 text-zinc-400 transition-transform ${
+                                    isOpen ? 'rotate-180' : ''
+                                  }`}
+                                />
+                              </div>
+                              <div className="flex items-center gap-1.5 text-xs text-zinc-400 flex-wrap mt-0.5">
+                                {acc && <span>{acc.name}</span>}
+                                <span>•</span>
+                                <span className="text-zinc-500">{timeStr}</span>
+                                {groupTags.map((tg) => (
+                                  <span
+                                    key={tg.id}
+                                    className="px-1.5 py-0.5 rounded-full bg-violet-500/20 text-violet-300 text-[11px]"
+                                  >
+                                    #{tg.name}
+                                  </span>
+                                ))}
+                              </div>
+                            </div>
+                          </div>
+
+                          <span
+                            className={`text-sm font-bold tabular-nums shrink-0 ${
+                              isPositive ? 'text-emerald-400' : 'text-zinc-100'
+                            }`}
+                          >
+                            {isPositive ? '+' : '-'}
+                            {fmtEur(Math.abs(total))}
+                          </span>
+                        </div>
+
+                        {isOpen && (
+                          <div className="divide-y divide-white/[0.04] border-t border-white/[0.05]">
+                            {entry.items.map((subTx) => renderRow(subTx, true))}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  });
+                })()}
               </div>
             </div>
           ))}

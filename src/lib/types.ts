@@ -26,6 +26,11 @@ export interface Tag {
   tag_type: string;
   color: string;
   is_active: boolean;
+  is_project?: boolean;
+  budget_eur?: number | null;
+  start_date?: string | null;
+  end_date?: string | null;
+  status?: 'active' | 'completed';
 }
 
 export interface NoteSuggestion {
@@ -84,3 +89,13 @@ export interface MonthlyClosure {
   ai_summary: string | null;
   closed_at: string;
 }
+
+export interface ProjectBudgetItem {
+  id: string;
+  household_id: string;
+  tag_id: string;
+  title: string;
+  category_id: string | null;
+  planned_month: string | null;
+  amount_eur: number;
+  }

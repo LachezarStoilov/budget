@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import Link from 'next/link';
 import {
@@ -15,20 +15,39 @@ import {
   Check,
   Tag as TagIcon,
   ArrowRightLeft,
+  Split,
+  Trash2,
 } from 'lucide-react';
 import { createClient } from '@/lib/supabase/client';
-import { Account, Category, NoteSuggestion, Tag } from '@/lib/types';
+import { Account, Category, NoteSuggestion, Tag, fmtEur } from '@/lib/types';
 
 function getLocalDateTimeValue() {
   const now = new Date();
-  return new Date(now.getTime() - now.getTimezoneOffset() * 60000)
-    .toISOString()
-    .slice(0, 16);
+  return new Date(now.getTime() - now.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
+}
+
+function generateUuid() {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID();
+  }
+  return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (c) => {
+    const r = (Math.random() * 16) | 0;
+    const v = c === 'x' ? r : (r & 0x3) | 0x8;
+    return v.toString(16);
+  });
+}
+
+interface SplitRow {
+  key: string;
+  categoryId: string;
+  amount: string;
+  note: string;
 }
 
 export default function AddTransactionPage() {
   const router = useRouter();
   const supabase = useMemo(() => createClient(), []);
+  const splitCounterRef = useRef(3);
 
   const [householdId, setHouseholdId] = useState<string>('');
   const [txType, setTxType] = useState<'expense' | 'income' | 'transfer'>('expense');
@@ -43,6 +62,13 @@ export default function AddTransactionPage() {
   const [newTagName, setNewTagName] = useState('');
   const [isRefund, setIsRefund] = useState(false);
   const [occurredAt, setOccurredAt] = useState('');
+
+  // Transaction Split състояние
+  const [isSplit, setIsSplit] = useState(false);
+  const [splitRows, setSplitRows] = useState<SplitRow[]>([
+    { key: 's-1', categoryId: '', amount: '', note: '' },
+    { key: 's-2', categoryId: '', amount: '', note: '' },
+  ]);
 
   const [saving, setSaving] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -91,6 +117,22 @@ export default function AddTransactionPage() {
     [categories, parentCatId]
   );
 
+  // Плосък списък с категории за Split падащите менюта
+  const selectableSplitCategories = useMemo(() => {
+    const res: { id: string; label: string }[] = [];
+    for (const p of parentCategories) {
+      const children = categories.filter((c) => c.parent_id === p.id);
+      if (children.length === 0) {
+        res.push({ id: p.id, label: `${p.icon} ${p.name}` });
+      } else {
+        for (const ch of children) {
+          res.push({ id: ch.id, label: `${p.icon} ${p.name} → ${ch.name}` });
+        }
+      }
+    }
+    return res;
+  }, [parentCategories, categories]);
+
   const filteredSuggestions = useMemo(() => {
     const q = note.trim().toLowerCase();
     if (q.length < 2 || txType === 'transfer') return [];
@@ -99,11 +141,15 @@ export default function AddTransactionPage() {
       .slice(0, 6);
   }, [note, suggestions, txType]);
 
+  const parsedReceiptTotal = parseFloat(amount.replace(',', '.')) || 0;
+  const splitAllocated = splitRows.reduce((s, r) => s + (parseFloat(r.amount.replace(',', '.')) || 0), 0);
+  const splitRemaining = Math.round((parsedReceiptTotal - splitAllocated) * 100) / 100;
+
   function applySuggestion(s: NoteSuggestion) {
     setNote(s.note);
     setShowSuggestions(false);
     if (s.account_id) setAccountId(s.account_id);
-    if (s.category_id) {
+    if (s.category_id && !isSplit) {
       const cat = catById.get(s.category_id);
       if (cat) {
         setParentCatId(cat.parent_id ?? cat.id);
@@ -118,15 +164,27 @@ export default function AddTransactionPage() {
     setCategoryId(children.length > 0 ? children[0].id : cat.id);
   }
 
+  function updateSplitRow(key: string, patch: Partial<SplitRow>) {
+    setSplitRows((prev) => prev.map((r) => (r.key === key ? { ...r, ...patch } : r)));
+  }
+
+  function addSplitRow() {
+    const k = `s-${splitCounterRef.current++}`;
+    setSplitRows((prev) => [...prev, { key: k, categoryId: '', amount: '', note: '' }]);
+  }
+
+  function removeSplitRow(key: string) {
+    if (splitRows.length <= 2) return;
+    setSplitRows((prev) => prev.filter((r) => r.key !== key));
+  }
+
   async function handleAddTag() {
     const clean = newTagName.trim().replace(/^#/, '');
     if (!clean || !householdId) return;
 
     const existing = tags.find((t) => t.name.toLowerCase() === clean.toLowerCase());
     if (existing) {
-      if (!selectedTags.includes(existing.id)) {
-        setSelectedTags((prev) => [...prev, existing.id]);
-      }
+      if (!selectedTags.includes(existing.id)) setSelectedTags((prev) => [...prev, existing.id]);
       setNewTagName('');
       return;
     }
@@ -146,14 +204,107 @@ export default function AddTransactionPage() {
 
   async function saveTransaction(keepAdding: boolean) {
     setErrorMsg(null);
-    const parsed = parseFloat(amount.replace(',', '.'));
-
-    if (!parsed || parsed <= 0) {
-      setErrorMsg('Въведи валидна сума по-голяма от 0.');
-      return;
-    }
     if (!householdId || !accountId) {
       setErrorMsg('Избери сметка.');
+      return;
+    }
+
+    const occurredIso = occurredAt ? new Date(occurredAt).toISOString() : new Date().toISOString();
+    const { data: userRes } = await supabase.auth.getUser();
+    const userId = userRes.user?.id ?? null;
+
+    // РЕЖИМ SPLIT (2+ КАТЕГОРИИ В ЕДНА ПОКУПКА)
+    if (isSplit && txType !== 'transfer') {
+      const validRows = splitRows
+        .map((r) => ({
+          ...r,
+          val: parseFloat(r.amount.replace(',', '.')),
+        }))
+        .filter((r) => r.val > 0 || r.categoryId);
+
+      if (validRows.length < 2) {
+        setErrorMsg('При разделяне попълни поне 2 реда с категория и сума.');
+        return;
+      }
+      if (validRows.some((r) => !r.categoryId || isNaN(r.val) || r.val <= 0)) {
+        setErrorMsg('Всеки ред от разделянето трябва да има избрана категория и сума по-голяма от 0.');
+        return;
+      }
+      if (parsedReceiptTotal > 0 && Math.abs(splitRemaining) >= 0.01) {
+        setErrorMsg(
+          `Сумата на редовете (${fmtEur(splitAllocated)}) се различава от общата бележка (${fmtEur(
+            parsedReceiptTotal
+          )}) с ${fmtEur(Math.abs(splitRemaining))}.`
+        );
+        return;
+      }
+
+      setSaving(true);
+      const groupId = generateUuid();
+      const baseNote = note.trim();
+
+      const insertPayload = validRows.map((r) => {
+        const lineNote = r.note.trim();
+        const combinedNote =
+          baseNote && lineNote ? `${baseNote} — ${lineNote}` : lineNote || baseNote || null;
+        const amt = txType === 'expense' && isRefund ? -Math.abs(r.val) : Math.abs(r.val);
+
+        return {
+          household_id: householdId,
+          occurred_at: occurredIso,
+          type: txType,
+          amount_eur: amt,
+          account_id: accountId,
+          to_account_id: null,
+          category_id: r.categoryId,
+          note: combinedNote,
+          is_refund: txType === 'expense' && isRefund,
+          split_group_id: groupId,
+          created_by: userId,
+        };
+      });
+
+      const { data: created, error } = await supabase
+        .from('transactions')
+        .insert(insertPayload)
+        .select('id');
+
+      if (error) {
+        setErrorMsg('Грешка при запис: ' + error.message);
+        setSaving(false);
+        return;
+      }
+
+      if (created && selectedTags.length > 0) {
+        const tagLinks = created.flatMap((tx) =>
+          selectedTags.map((tag_id) => ({ transaction_id: tx.id, tag_id }))
+        );
+        await supabase.from('transaction_tags').insert(tagLinks);
+      }
+
+      setSaving(false);
+      if (keepAdding) {
+        setAmount('');
+        setNote('');
+        setIsRefund(false);
+        setSplitRows([
+          { key: `s-${splitCounterRef.current++}`, categoryId: '', amount: '', note: '' },
+          { key: `s-${splitCounterRef.current++}`, categoryId: '', amount: '', note: '' },
+        ]);
+        setOccurredAt(getLocalDateTimeValue());
+        setSavedToast(true);
+        setTimeout(() => setSavedToast(false), 2500);
+      } else {
+        router.push('/');
+        router.refresh();
+      }
+      return;
+    }
+
+    // СТАНДАРТЕН ЕДИНИЧЕН ЗАПИС
+    const parsed = parseFloat(amount.replace(',', '.'));
+    if (!parsed || parsed <= 0) {
+      setErrorMsg('Въведи валидна сума по-голяма от 0.');
       return;
     }
     if (txType === 'transfer' && accountId === toAccountId) {
@@ -167,13 +318,12 @@ export default function AddTransactionPage() {
 
     setSaving(true);
     const finalAmount = txType === 'expense' && isRefund ? -Math.abs(parsed) : Math.abs(parsed);
-    const { data: userRes } = await supabase.auth.getUser();
 
     const { data: tx, error } = await supabase
       .from('transactions')
       .insert({
         household_id: householdId,
-        occurred_at: occurredAt ? new Date(occurredAt).toISOString() : new Date().toISOString(),
+        occurred_at: occurredIso,
         type: txType,
         amount_eur: finalAmount,
         account_id: accountId,
@@ -181,7 +331,7 @@ export default function AddTransactionPage() {
         category_id: txType === 'transfer' ? null : categoryId,
         note: note.trim() || null,
         is_refund: txType === 'expense' && isRefund,
-        created_by: userRes.user?.id ?? null,
+        created_by: userId,
       })
       .select('id')
       .single();
@@ -199,7 +349,6 @@ export default function AddTransactionPage() {
     }
 
     setSaving(false);
-
     if (keepAdding) {
       setAmount('');
       setNote('');
@@ -232,7 +381,7 @@ export default function AddTransactionPage() {
           </Link>
           <div>
             <h1 className="text-2xl font-bold tracking-tight text-white">Нова транзакция</h1>
-            <p className="text-xs text-zinc-400">Бърз запис в EUR с автоматични подсказки</p>
+            <p className="text-xs text-zinc-400">Бърз запис в EUR, Split по категории и проекти</p>
           </div>
         </div>
 
@@ -256,9 +405,8 @@ export default function AddTransactionPage() {
         }}
         className="grid grid-cols-1 lg:grid-cols-12 gap-5"
       >
-        {/* ЛЯВА КОЛОНА: ТИП, СУМА, БЕЛЕЖКА И КАТЕГОРИИ */}
+        {/* ЛЯВА КОЛОНА */}
         <div className="lg:col-span-7 space-y-5">
-          {/* Тип транзакция + Сума */}
           <div className="rounded-3xl bg-gradient-to-br from-[#131826] via-[#0e121d] to-[#0a0d14] border border-white/[0.08] p-6 space-y-5">
             <div className="grid grid-cols-3 bg-white/[0.04] p-1 rounded-2xl border border-white/[0.06]">
               {(
@@ -275,6 +423,7 @@ export default function AddTransactionPage() {
                     setTxType(t.id);
                     setParentCatId('');
                     setCategoryId('');
+                    if (t.id === 'transfer') setIsSplit(false);
                     setErrorMsg(null);
                   }}
                   className={`py-2.5 rounded-xl text-sm font-semibold transition ${
@@ -292,10 +441,10 @@ export default function AddTransactionPage() {
                 type="text"
                 inputMode="decimal"
                 autoFocus
-                placeholder="0.00"
+                placeholder={isSplit ? 'Общо по бележка (по избор)' : '0.00'}
                 value={amount}
                 onChange={(e) => setAmount(e.target.value)}
-                className="w-full bg-transparent text-5xl font-bold tracking-tight text-white tabular-nums outline-none placeholder:text-zinc-700"
+                className="w-full bg-transparent text-4xl sm:text-5xl font-bold tracking-tight text-white tabular-nums outline-none placeholder:text-zinc-700 placeholder:text-2xl"
               />
             </div>
 
@@ -305,7 +454,7 @@ export default function AddTransactionPage() {
                 <Sparkles className="w-4 h-4 text-emerald-400/70 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
                 <input
                   type="text"
-                  placeholder="Бележка (напр. Лидл, Вода, Гориво Рени...)"
+                  placeholder={isSplit ? 'Търговец / Обща бележка (напр. DM, Lidl...)' : 'Бележка (напр. Лидл, Вода, Гориво...)'}
                   value={note}
                   onFocus={() => setShowSuggestions(true)}
                   onBlur={() => setTimeout(() => setShowSuggestions(false), 180)}
@@ -346,62 +495,176 @@ export default function AddTransactionPage() {
             </div>
           </div>
 
-          {/* Категории и Подкатегории */}
+          {/* КАТЕГОРИИ ИЛИ TRANSACTION SPLIT */}
           {txType !== 'transfer' && (
             <div className="rounded-3xl bg-white/[0.03] border border-white/[0.07] p-6 space-y-4">
-              <div className="flex items-center justify-between">
-                <h2 className="text-sm font-semibold text-white">Категория</h2>
-                {categoryId && (
-                  <span className="text-xs text-emerald-400">
-                    Избрано: {catById.get(categoryId)?.name}
-                  </span>
-                )}
+              <div className="flex items-center justify-between gap-2 flex-wrap">
+                <h2 className="text-sm font-semibold text-white">
+                  {isSplit ? 'Разделяне по категории (Split)' : 'Категория'}
+                </h2>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsSplit((v) => !v);
+                    setErrorMsg(null);
+                  }}
+                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold border transition ${
+                    isSplit
+                      ? 'bg-amber-500/20 border-amber-400/50 text-amber-200'
+                      : 'bg-white/[0.04] border-white/[0.08] text-zinc-300 hover:text-white'
+                  }`}
+                >
+                  <Split className="w-3.5 h-3.5" />
+                  {isSplit ? 'Върни 1 категория' : 'Раздели (Split)'}
+                </button>
               </div>
 
-              <div className="flex flex-wrap gap-2">
-                {parentCategories.map((c) => {
-                  const active = parentCatId === c.id;
-                  return (
-                    <button
-                      type="button"
-                      key={c.id}
-                      onClick={() => selectParent(c)}
-                      className={`px-3.5 py-2 rounded-2xl text-sm border flex items-center gap-2 transition ${
-                        active
-                          ? 'bg-white text-zinc-950 border-white font-semibold shadow-md'
-                          : 'bg-white/[0.03] border-white/[0.07] text-zinc-300 hover:bg-white/[0.07]'
-                      }`}
+              {isSplit ? (
+                <div className="space-y-3">
+                  {/* Лента за статус на разпределянето */}
+                  <div className="flex items-center justify-between text-xs rounded-2xl bg-white/[0.03] border border-white/[0.06] px-3.5 py-2.5">
+                    <span className="text-zinc-400">
+                      Разпределени: <strong className="text-white tabular-nums">{fmtEur(splitAllocated)}</strong>
+                    </span>
+                    {parsedReceiptTotal > 0 && (
+                      <span
+                        className={`font-semibold tabular-nums ${
+                          Math.abs(splitRemaining) < 0.01
+                            ? 'text-emerald-400'
+                            : splitRemaining > 0
+                            ? 'text-amber-300'
+                            : 'text-rose-400'
+                        }`}
+                      >
+                        {Math.abs(splitRemaining) < 0.01
+                          ? 'Точно до цент ✓'
+                          : splitRemaining > 0
+                          ? `Остават: ${fmtEur(splitRemaining)}`
+                          : `Надвишено с: ${fmtEur(Math.abs(splitRemaining))}`}
+                      </span>
+                    )}
+                  </div>
+
+                  {splitRows.map((row, idx) => (
+                    <div
+                      key={row.key}
+                      className="rounded-2xl bg-white/[0.02] border border-white/[0.07] p-3 space-y-2"
                     >
-                      <span>{c.icon}</span>
-                      <span>{c.name}</span>
-                    </button>
-                  );
-                })}
-              </div>
+                      <div className="grid grid-cols-12 gap-2">
+                        <select
+                          value={row.categoryId}
+                          onChange={(e) => updateSplitRow(row.key, { categoryId: e.target.value })}
+                          className="col-span-7 rounded-xl bg-[#12151f] border border-white/[0.08] px-2.5 py-2 text-xs text-white outline-none"
+                        >
+                          <option value="">Избери категория #{idx + 1}...</option>
+                          {selectableSplitCategories.map((c) => (
+                            <option key={c.id} value={c.id}>
+                              {c.label}
+                            </option>
+                          ))}
+                        </select>
 
-              {subCategories.length > 0 && (
-                <div className="pt-3 border-t border-white/[0.06] space-y-2">
-                  <p className="text-xs text-zinc-400">Подкатегория</p>
+                        <input
+                          type="text"
+                          inputMode="decimal"
+                          placeholder="Сума €"
+                          value={row.amount}
+                          onChange={(e) => updateSplitRow(row.key, { amount: e.target.value })}
+                          className="col-span-4 rounded-xl bg-white/[0.05] border border-white/[0.08] px-2.5 py-2 text-xs font-bold text-white tabular-nums outline-none"
+                        />
+
+                        <button
+                          type="button"
+                          onClick={() => removeSplitRow(row.key)}
+                          disabled={splitRows.length <= 2}
+                          className="col-span-1 flex items-center justify-center rounded-xl text-zinc-500 hover:text-rose-400 disabled:opacity-30"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+
+                      <div className="flex items-center gap-2">
+                        <input
+                          type="text"
+                          placeholder="Подбележка за този ред (по избор, напр. Памперси)"
+                          value={row.note}
+                          onChange={(e) => updateSplitRow(row.key, { note: e.target.value })}
+                          className="flex-1 rounded-xl bg-white/[0.03] border border-white/[0.06] px-2.5 py-1.5 text-[11px] text-zinc-200 outline-none"
+                        />
+                        {idx === splitRows.length - 1 && parsedReceiptTotal > 0 && splitRemaining > 0.01 && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const curVal = parseFloat(row.amount.replace(',', '.')) || 0;
+                              updateSplitRow(row.key, {
+                                amount: (Math.round((curVal + splitRemaining) * 100) / 100).toFixed(2),
+                              });
+                            }}
+                            className="px-2.5 py-1.5 rounded-xl bg-emerald-500/15 text-emerald-300 text-[11px] font-semibold shrink-0 hover:bg-emerald-500/25"
+                          >
+                            +{fmtEur(splitRemaining)}
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  ))}
+
+                  <button
+                    type="button"
+                    onClick={addSplitRow}
+                    className="w-full py-2 rounded-xl border border-dashed border-white/[0.14] text-xs text-zinc-300 hover:text-white hover:border-white/[0.3] inline-flex items-center justify-center gap-1.5 transition"
+                  >
+                    <Plus className="w-3.5 h-3.5" /> Добави още една категория
+                  </button>
+                </div>
+              ) : (
+                <>
                   <div className="flex flex-wrap gap-2">
-                    {subCategories.map((sc) => {
-                      const active = categoryId === sc.id;
+                    {parentCategories.map((c) => {
+                      const active = parentCatId === c.id;
                       return (
                         <button
                           type="button"
-                          key={sc.id}
-                          onClick={() => setCategoryId(sc.id)}
-                          className={`px-3 py-1.5 rounded-xl text-xs font-medium border transition ${
+                          key={c.id}
+                          onClick={() => selectParent(c)}
+                          className={`px-3.5 py-2 rounded-2xl text-sm border flex items-center gap-2 transition ${
                             active
-                              ? 'bg-emerald-500/20 border-emerald-400 text-emerald-200'
-                              : 'bg-white/[0.03] border-white/[0.07] text-zinc-400 hover:text-zinc-200'
+                              ? 'bg-white text-zinc-950 border-white font-semibold shadow-md'
+                              : 'bg-white/[0.03] border-white/[0.07] text-zinc-300 hover:bg-white/[0.07]'
                           }`}
                         >
-                          {sc.name}
+                          <span>{c.icon}</span>
+                          <span>{c.name}</span>
                         </button>
                       );
                     })}
                   </div>
-                </div>
+
+                  {subCategories.length > 0 && (
+                    <div className="pt-3 border-t border-white/[0.06] space-y-2">
+                      <p className="text-xs text-zinc-400">Подкатегория</p>
+                      <div className="flex flex-wrap gap-2">
+                        {subCategories.map((sc) => {
+                          const active = categoryId === sc.id;
+                          return (
+                            <button
+                              type="button"
+                              key={sc.id}
+                              onClick={() => setCategoryId(sc.id)}
+                              className={`px-3 py-1.5 rounded-xl text-xs font-medium border transition ${
+                                active
+                                  ? 'bg-emerald-500/20 border-emerald-400 text-emerald-200'
+                                  : 'bg-white/[0.03] border-white/[0.07] text-zinc-400 hover:text-zinc-200'
+                              }`}
+                            >
+                              {sc.name}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+                </>
               )}
             </div>
           )}
@@ -409,7 +672,6 @@ export default function AddTransactionPage() {
 
         {/* ДЯСНА КОЛОНА: СМЕТКИ, ТАГОВЕ, ДАТА И БУТОНИ */}
         <div className="lg:col-span-5 space-y-5">
-          {/* Сметки */}
           <div className="rounded-3xl bg-white/[0.03] border border-white/[0.07] p-6 space-y-4">
             <h2 className="text-sm font-semibold text-white">
               {txType === 'transfer' ? 'От сметка' : 'Сметка'}
@@ -465,12 +727,11 @@ export default function AddTransactionPage() {
             )}
           </div>
 
-          {/* Тагове / Проекти (#Майорка2027, #КолаЛъчо...) */}
           {txType !== 'transfer' && (
             <div className="rounded-3xl bg-white/[0.03] border border-white/[0.07] p-6 space-y-3">
               <div className="flex items-center gap-2">
                 <TagIcon className="w-4 h-4 text-violet-400" />
-                <h2 className="text-sm font-semibold text-white">Тагове и проекти</h2>
+                <h2 className="text-sm font-semibold text-white">Проекти и тагове</h2>
               </div>
 
               <div className="flex flex-wrap gap-1.5">
@@ -500,7 +761,7 @@ export default function AddTransactionPage() {
               <div className="flex gap-2 pt-1">
                 <input
                   type="text"
-                  placeholder="Нов таг (напр. Майорка2027)"
+                  placeholder="Нов таг (напр. Австрия2027)"
                   value={newTagName}
                   onKeyDown={(e) => {
                     if (e.key === 'Enter') {
@@ -522,7 +783,6 @@ export default function AddTransactionPage() {
             </div>
           )}
 
-          {/* Дата и Възстановяване */}
           <div className="rounded-3xl bg-white/[0.03] border border-white/[0.07] p-5 space-y-3">
             <div className="flex items-center justify-between gap-3">
               <div className="flex items-center gap-2 text-xs text-zinc-400">
@@ -553,14 +813,13 @@ export default function AddTransactionPage() {
             )}
           </div>
 
-          {/* Бутони за запис */}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <button
               type="submit"
               disabled={saving}
               className="w-full py-3.5 rounded-2xl bg-gradient-to-r from-emerald-500 to-teal-500 hover:from-emerald-400 hover:to-teal-400 text-zinc-950 font-bold text-sm shadow-lg shadow-emerald-500/20 disabled:opacity-50 transition"
             >
-              {saving ? 'Записване...' : 'Запази'}
+              {saving ? 'Записване...' : isSplit ? 'Запази разделянето' : 'Запази'}
             </button>
 
             <button

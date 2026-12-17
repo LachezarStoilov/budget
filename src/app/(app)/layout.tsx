@@ -10,12 +10,14 @@ import {
   LogOut,
   Wallet,
   TrendingUp,
+  FolderKanban,
 } from 'lucide-react';
 import { createClient } from '@/lib/supabase/client';
 
 const navItems = [
   { href: '/', label: 'Табло', icon: LayoutGrid },
   { href: '/transactions', label: 'История', icon: ReceiptText },
+  { href: '/projects', label: 'Проекти', icon: FolderKanban },
   { href: '/cashflow', label: 'Cash Flow', icon: TrendingUp },
   { href: '/settings', label: 'Настройки', icon: SlidersHorizontal },
 ];
@@ -34,6 +36,36 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
   return (
     <div className="min-h-screen bg-[#07080d] text-zinc-100 relative overflow-x-hidden">
       <div className="pointer-events-none fixed inset-x-0 -top-40 h-96 bg-[radial-gradient(ellipse_at_top,_rgba(16,185,129,0.12),_transparent_65%)]" />
+
+      {/* MOBILE TOP BAR (Лого + Настройки) */}
+      <header className="md:hidden sticky top-0 z-40 bg-[#07080d]/85 backdrop-blur-xl border-b border-white/[0.06] px-4 py-3 flex items-center justify-between">
+        <Link href="/" className="flex items-center gap-2.5">
+          <div className="w-8 h-8 rounded-xl bg-gradient-to-br from-emerald-400 to-teal-600 flex items-center justify-center">
+            <Wallet className="w-4 h-4 text-zinc-950" />
+          </div>
+          <span className="font-bold text-sm text-white">BudgetFlow</span>
+        </Link>
+        <div className="flex items-center gap-1.5">
+          <Link
+            href="/settings"
+            aria-label="Настройки"
+            className={`p-2 rounded-xl border transition ${
+              pathname === '/settings'
+                ? 'bg-emerald-500/15 border-emerald-400/40 text-emerald-300'
+                : 'bg-white/[0.04] border-white/[0.08] text-zinc-400'
+            }`}
+          >
+            <SlidersHorizontal className="w-4 h-4" />
+          </Link>
+          <button
+            onClick={handleLogout}
+            aria-label="Изход"
+            className="p-2 rounded-xl bg-white/[0.04] border border-white/[0.08] text-zinc-400 hover:text-rose-400"
+          >
+            <LogOut className="w-4 h-4" />
+          </button>
+        </div>
+      </header>
 
       <div className="flex min-h-screen relative z-10">
         {/* DESKTOP SIDEBAR */}
@@ -93,7 +125,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
         </main>
       </div>
 
-      {/* MOBILE FLOATING GLASS DOCK (СИМЕТРИЧЕН 2 + [+] + 2) */}
+      {/* MOBILE FLOATING GLASS DOCK */}
       <nav className="md:hidden fixed bottom-4 inset-x-3 z-50">
         <div className="max-w-md mx-auto bg-[#12151f]/90 backdrop-blur-xl border border-white/[0.09] rounded-3xl px-2 py-2 shadow-2xl shadow-black/60 grid grid-cols-5 items-center">
           <Link
@@ -127,6 +159,16 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
           </div>
 
           <Link
+            href="/projects"
+            className={`flex flex-col items-center gap-0.5 py-1 text-[10px] font-medium ${
+              pathname === '/projects' ? 'text-emerald-400' : 'text-zinc-400'
+            }`}
+          >
+            <FolderKanban className="w-5 h-5" />
+            Проекти
+          </Link>
+
+          <Link
             href="/cashflow"
             className={`flex flex-col items-center gap-0.5 py-1 text-[10px] font-medium ${
               pathname === '/cashflow' ? 'text-emerald-400' : 'text-zinc-400'
@@ -134,16 +176,6 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
           >
             <TrendingUp className="w-5 h-5" />
             Cash Flow
-          </Link>
-
-          <Link
-            href="/settings"
-            className={`flex flex-col items-center gap-0.5 py-1 text-[10px] font-medium ${
-              pathname === '/settings' ? 'text-emerald-400' : 'text-zinc-400'
-            }`}
-          >
-            <SlidersHorizontal className="w-5 h-5" />
-            Настройки
           </Link>
         </div>
       </nav>
