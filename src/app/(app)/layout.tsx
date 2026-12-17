@@ -1,0 +1,139 @@
+'use client';
+
+import Link from 'next/link';
+import { usePathname, useRouter } from 'next/navigation';
+import {
+  LayoutGrid,
+  Plus,
+  ReceiptText,
+  SlidersHorizontal,
+  LogOut,
+  Wallet,
+} from 'lucide-react';
+import { createClient } from '@/lib/supabase/client';
+
+const navItems = [
+  { href: '/', label: 'Табло', icon: LayoutGrid },
+  { href: '/transactions', label: 'История', icon: ReceiptText },
+  { href: '/settings', label: 'Настройки', icon: SlidersHorizontal },
+];
+
+export default function AppLayout({ children }: { children: React.ReactNode }) {
+  const pathname = usePathname();
+  const router = useRouter();
+  const supabase = createClient();
+
+  async function handleLogout() {
+    await supabase.auth.signOut();
+    router.push('/login');
+    router.refresh();
+  }
+
+  return (
+    <div className="min-h-screen bg-[#07080d] text-zinc-100 relative overflow-x-hidden">
+      {/* Фино фоново сияние (Ambient Fintech Glow) */}
+      <div className="pointer-events-none fixed inset-x-0 -top-40 h-96 bg-[radial-gradient(ellipse_at_top,_rgba(16,185,129,0.12),_transparent_65%)]" />
+
+      <div className="flex min-h-screen relative z-10">
+        {/* DESKTOP SIDEBAR */}
+        <aside className="hidden md:flex md:w-64 md:flex-col md:fixed md:inset-y-0 border-r border-white/[0.06] bg-[#0b0d14]/90 backdrop-blur-xl px-4 py-6">
+          <div className="flex items-center gap-3 px-2 mb-8">
+            <div className="w-10 h-10 rounded-2xl bg-gradient-to-br from-emerald-400 to-teal-600 flex items-center justify-center shadow-lg shadow-emerald-500/20">
+              <Wallet className="w-5 h-5 text-zinc-950" />
+            </div>
+            <div>
+              <p className="font-bold tracking-tight text-white leading-tight">BudgetFlow</p>
+              <p className="text-[11px] text-zinc-400">Семеен портфейл • EUR</p>
+            </div>
+          </div>
+
+          <Link
+            href="/add"
+            className="mb-6 flex items-center justify-center gap-2 w-full py-3 rounded-2xl bg-gradient-to-r from-emerald-500 to-teal-500 hover:from-emerald-400 hover:to-teal-400 text-zinc-950 font-semibold text-sm shadow-lg shadow-emerald-500/20 transition"
+          >
+            <Plus className="w-4 h-4 stroke-[2.5]" />
+            Нова транзакция
+          </Link>
+
+          <nav className="space-y-1 flex-1">
+            {navItems.map(({ href, label, icon: Icon }) => {
+              const active = pathname === href;
+              return (
+                <Link
+                  key={href}
+                  href={href}
+                  className={`flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm font-medium transition ${
+                    active
+                      ? 'bg-white/[0.08] text-white shadow-inner border border-white/[0.06]'
+                      : 'text-zinc-400 hover:text-zinc-100 hover:bg-white/[0.04]'
+                  }`}
+                >
+                  <Icon className={`w-4 h-4 ${active ? 'text-emerald-400' : ''}`} />
+                  {label}
+                </Link>
+              );
+            })}
+          </nav>
+
+          <button
+            onClick={handleLogout}
+            className="flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm text-zinc-400 hover:text-rose-400 hover:bg-rose-500/10 transition"
+          >
+            <LogOut className="w-4 h-4" />
+            Изход
+          </button>
+        </aside>
+
+        {/* ОСНОВНО СЪДЪРЖАНИЕ */}
+        <main className="flex-1 md:pl-64 pb-28 md:pb-10">
+          <div className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 py-5 sm:py-8">
+            {children}
+          </div>
+        </main>
+      </div>
+
+      {/* MOBILE FLOATING GLASS DOCK */}
+      <nav className="md:hidden fixed bottom-4 inset-x-4 z-50">
+        <div className="max-w-md mx-auto bg-[#12151f]/90 backdrop-blur-xl border border-white/[0.09] rounded-3xl px-3 py-2 shadow-2xl shadow-black/60 flex items-center justify-around">
+          <Link
+            href="/"
+            className={`flex flex-col items-center gap-0.5 px-3 py-1 rounded-2xl text-[11px] font-medium ${
+              pathname === '/' ? 'text-emerald-400' : 'text-zinc-400'
+            }`}
+          >
+            <LayoutGrid className="w-5 h-5" />
+            Табло
+          </Link>
+
+          <Link
+            href="/transactions"
+            className={`flex flex-col items-center gap-0.5 px-3 py-1 rounded-2xl text-[11px] font-medium ${
+              pathname === '/transactions' ? 'text-emerald-400' : 'text-zinc-400'
+            }`}
+          >
+            <ReceiptText className="w-5 h-5" />
+            История
+          </Link>
+
+          <Link
+            href="/add"
+            aria-label="Нова транзакция"
+            className="-mt-7 w-14 h-14 rounded-2xl bg-gradient-to-br from-emerald-400 to-teal-500 text-zinc-950 flex items-center justify-center shadow-lg shadow-emerald-500/35 active:scale-95 transition"
+          >
+            <Plus className="w-7 h-7 stroke-[2.5]" />
+          </Link>
+
+          <Link
+            href="/settings"
+            className={`flex flex-col items-center gap-0.5 px-3 py-1 rounded-2xl text-[11px] font-medium ${
+              pathname === '/settings' ? 'text-emerald-400' : 'text-zinc-400'
+            }`}
+          >
+            <SlidersHorizontal className="w-5 h-5" />
+            Настройки
+          </Link>
+        </div>
+      </nav>
+    </div>
+  );
+}
