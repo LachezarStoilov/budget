@@ -43,3 +43,44 @@ export function fmtEur(val: number) {
     minimumFractionDigits: 2,
   }).format(val);
 }
+export interface RecurringRule {
+  id: string;
+  household_id: string;
+  name: string;
+  type: 'expense' | 'income';
+  amount_eur: number;
+  account_id: string | null;
+  category_id: string | null;
+  day_of_month: number;
+  total_installments: number | null;
+  paid_installments: number;
+  start_date: string;
+  end_date: string | null;
+  is_active: boolean;
+  last_paid_month: string | null;
+}
+
+export interface CashflowPlan {
+  id: string;
+  household_id: string;
+  year_month: string; // 'YYYY-MM'
+  title: string;
+  type: 'expense' | 'income';
+  amount_eur: number;
+  category_id: string | null;
+  tag_id: string | null;
+  is_one_off: boolean;
+}
+
+export interface MonthlyClosure {
+  id: string;
+  household_id: string;
+  year_month: string;
+  opening_balance: number;
+  closing_balance: number;
+  total_income: number;
+  total_expense: number;
+  total_investments: number;
+  ai_summary: string | null;
+  closed_at: string;
+}

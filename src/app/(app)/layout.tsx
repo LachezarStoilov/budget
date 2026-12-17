@@ -9,12 +9,14 @@ import {
   SlidersHorizontal,
   LogOut,
   Wallet,
+  TrendingUp,
 } from 'lucide-react';
 import { createClient } from '@/lib/supabase/client';
 
 const navItems = [
   { href: '/', label: 'Табло', icon: LayoutGrid },
   { href: '/transactions', label: 'История', icon: ReceiptText },
+  { href: '/cashflow', label: 'Cash Flow', icon: TrendingUp },
   { href: '/settings', label: 'Настройки', icon: SlidersHorizontal },
 ];
 
@@ -31,7 +33,6 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
 
   return (
     <div className="min-h-screen bg-[#07080d] text-zinc-100 relative overflow-x-hidden">
-      {/* Фино фоново сияние (Ambient Fintech Glow) */}
       <div className="pointer-events-none fixed inset-x-0 -top-40 h-96 bg-[radial-gradient(ellipse_at_top,_rgba(16,185,129,0.12),_transparent_65%)]" />
 
       <div className="flex min-h-screen relative z-10">
@@ -92,12 +93,12 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
         </main>
       </div>
 
-      {/* MOBILE FLOATING GLASS DOCK */}
-      <nav className="md:hidden fixed bottom-4 inset-x-4 z-50">
-        <div className="max-w-md mx-auto bg-[#12151f]/90 backdrop-blur-xl border border-white/[0.09] rounded-3xl px-3 py-2 shadow-2xl shadow-black/60 flex items-center justify-around">
+      {/* MOBILE FLOATING GLASS DOCK (СИМЕТРИЧЕН 2 + [+] + 2) */}
+      <nav className="md:hidden fixed bottom-4 inset-x-3 z-50">
+        <div className="max-w-md mx-auto bg-[#12151f]/90 backdrop-blur-xl border border-white/[0.09] rounded-3xl px-2 py-2 shadow-2xl shadow-black/60 grid grid-cols-5 items-center">
           <Link
             href="/"
-            className={`flex flex-col items-center gap-0.5 px-3 py-1 rounded-2xl text-[11px] font-medium ${
+            className={`flex flex-col items-center gap-0.5 py-1 text-[10px] font-medium ${
               pathname === '/' ? 'text-emerald-400' : 'text-zinc-400'
             }`}
           >
@@ -107,7 +108,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
 
           <Link
             href="/transactions"
-            className={`flex flex-col items-center gap-0.5 px-3 py-1 rounded-2xl text-[11px] font-medium ${
+            className={`flex flex-col items-center gap-0.5 py-1 text-[10px] font-medium ${
               pathname === '/transactions' ? 'text-emerald-400' : 'text-zinc-400'
             }`}
           >
@@ -115,17 +116,29 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
             История
           </Link>
 
+          <div className="flex justify-center">
+            <Link
+              href="/add"
+              aria-label="Нова транзакция"
+              className="-mt-7 w-14 h-14 rounded-2xl bg-gradient-to-br from-emerald-400 to-teal-500 text-zinc-950 flex items-center justify-center shadow-lg shadow-emerald-500/35 active:scale-95 transition"
+            >
+              <Plus className="w-7 h-7 stroke-[2.5]" />
+            </Link>
+          </div>
+
           <Link
-            href="/add"
-            aria-label="Нова транзакция"
-            className="-mt-7 w-14 h-14 rounded-2xl bg-gradient-to-br from-emerald-400 to-teal-500 text-zinc-950 flex items-center justify-center shadow-lg shadow-emerald-500/35 active:scale-95 transition"
+            href="/cashflow"
+            className={`flex flex-col items-center gap-0.5 py-1 text-[10px] font-medium ${
+              pathname === '/cashflow' ? 'text-emerald-400' : 'text-zinc-400'
+            }`}
           >
-            <Plus className="w-7 h-7 stroke-[2.5]" />
+            <TrendingUp className="w-5 h-5" />
+            Cash Flow
           </Link>
 
           <Link
             href="/settings"
-            className={`flex flex-col items-center gap-0.5 px-3 py-1 rounded-2xl text-[11px] font-medium ${
+            className={`flex flex-col items-center gap-0.5 py-1 text-[10px] font-medium ${
               pathname === '/settings' ? 'text-emerald-400' : 'text-zinc-400'
             }`}
           >
