@@ -20,24 +20,35 @@ import {
   Camera,
   Loader2,
   Wand2,
+  AlertTriangle,
 } from 'lucide-react';
 import { createClient } from '@/lib/supabase/client';
 import { Account, Category, NoteSuggestion, Tag, fmtEur } from '@/lib/types';
+import { DuplicateCandidate, findFuzzyDuplicate } from '@/lib/duplicates';
+import {
+  OfflineTxItem,
+  enqueueOfflineEntry,
+  generateClientUuid,
+  isNetworkError,
+  loadMetaCache,
+  saveMetaCache,
+} from '@/lib/offlineQueue';
 
 function getLocalDateTimeValue() {
   const now = new Date();
   return new Date(now.getTime() - now.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
 }
 
-function generateUuid() {
-  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
-    return crypto.randomUUID();
-  }
-  return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (c) => {
-    const r = (Math.random() * 16) | 0;
-    const v = c === 'x' ? r : (r & 0x3) | 0x8;
-    return v.toString(16);
-  });
+function formatDateTimeBg(iso: string) {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso;
+  return new Intl.DateTimeFormat('bg-BG', {
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+  }).format(d);
 }
 
 interface SplitRow {
@@ -54,6 +65,7 @@ export default function AddTransactionPage() {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const [householdId, setHouseholdId] = useState<string>('');
+  const [cachedUserId, setCachedUserId] = useState<string | null>(null);
   const [txType, setTxType] = useState<'expense' | 'income' | 'transfer'>('expense');
   const [amount, setAmount] = useState('');
   const [note, setNote] = useState('');
@@ -81,7 +93,11 @@ export default function AddTransactionPage() {
 
   const [saving, setSaving] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
-  const [savedToast, setSavedToast] = useState(false);
+  const [savedToast, setSavedToast] = useState<string | null>(null);
+  const [duplicateWarning, setDuplicateWarning] = useState<{
+    candidate: DuplicateCandidate;
+    keepAdding: boolean;
+  } | null>(null);
 
   const [accounts, setAccounts] = useState<Account[]>([]);
   const [categories, setCategories] = useState<Category[]>([]);
@@ -89,32 +105,82 @@ export default function AddTransactionPage() {
   const [suggestions, setSuggestions] = useState<NoteSuggestion[]>([]);
 
   useEffect(() => {
-    setOccurredAt(getLocalDateTimeValue());
+    let active = true;
 
     async function init() {
-      const [hhRes, accRes, catRes, tagRes, sugRes] = await Promise.all([
-        supabase.from('households').select('id').limit(1).single(),
-        supabase.from('accounts').select('*').eq('is_archived', false).order('sort_order'),
-        supabase.from('categories').select('*').eq('is_archived', false).order('sort_order'),
-        supabase.from('tags').select('*').eq('is_active', true).order('name'),
-        supabase.from('note_suggestions').select('*').limit(500),
-      ]);
+      await Promise.resolve();
+      if (!active) return;
 
-      if (hhRes.data) setHouseholdId(hhRes.data.id);
-      if (accRes.data) {
-        const accs = accRes.data as Account[];
-        setAccounts(accs);
-        if (accs[0]) setAccountId(accs[0].id);
-        if (accs[1]) setToAccountId(accs[1].id);
+      setOccurredAt(getLocalDateTimeValue());
+
+      // 1. Зареждаме незабавно от localStorage кеш (за работа и без интернет)
+      const cached = loadMetaCache();
+      if (cached) {
+        if (cached.householdId) setHouseholdId(cached.householdId);
+        if (cached.userId) setCachedUserId(cached.userId);
+        if (cached.accounts.length > 0) {
+          setAccounts(cached.accounts);
+          setAccountId((prev) => prev || cached.accounts[0].id);
+          if (cached.accounts[1]) setToAccountId((prev) => prev || cached.accounts[1].id);
+        }
+        if (cached.categories.length > 0) setCategories(cached.categories);
+        if (cached.tags.length > 0) setTags(cached.tags);
+        if (cached.suggestions.length > 0) setSuggestions(cached.suggestions);
       }
-      if (catRes.data) setCategories(catRes.data as Category[]);
-      if (tagRes.data) setTags(tagRes.data as Tag[]);
-      if (sugRes.data) setSuggestions(sugRes.data as NoteSuggestion[]);
+
+      // 2. Обновяваме от Supabase, ако сме онлайн
+      if (typeof navigator !== 'undefined' && !navigator.onLine) return;
+      try {
+        const [userRes, hhRes, accRes, catRes, tagRes, sugRes] = await Promise.all([
+          supabase.auth.getUser(),
+          supabase.from('households').select('id').limit(1).single(),
+          supabase.from('accounts').select('*').eq('is_archived', false).order('sort_order'),
+          supabase.from('categories').select('*').eq('is_archived', false).order('sort_order'),
+          supabase.from('tags').select('*').eq('is_active', true).order('name'),
+          supabase.from('note_suggestions').select('*').limit(500),
+        ]);
+        if (!active) return;
+
+        const freshUserId = userRes.data.user?.id ?? cached?.userId ?? null;
+        const freshHouseholdId = hhRes.data?.id ?? cached?.householdId ?? '';
+        const freshAccounts = (accRes.data as Account[] | null) ?? cached?.accounts ?? [];
+        const freshCategories = (catRes.data as Category[] | null) ?? cached?.categories ?? [];
+        const freshTags = (tagRes.data as Tag[] | null) ?? cached?.tags ?? [];
+        const freshSuggestions = (sugRes.data as NoteSuggestion[] | null) ?? cached?.suggestions ?? [];
+
+        if (freshUserId) setCachedUserId(freshUserId);
+        if (freshHouseholdId) setHouseholdId(freshHouseholdId);
+        if (accRes.data) {
+          setAccounts(freshAccounts);
+          if (freshAccounts[0]) setAccountId((prev) => prev || freshAccounts[0].id);
+          if (freshAccounts[1]) setToAccountId((prev) => prev || freshAccounts[1].id);
+        }
+        if (catRes.data) setCategories(freshCategories);
+        if (tagRes.data) setTags(freshTags);
+        if (sugRes.data) setSuggestions(freshSuggestions);
+
+        if (freshHouseholdId && freshAccounts.length > 0) {
+          saveMetaCache({
+            householdId: freshHouseholdId,
+            userId: freshUserId,
+            accounts: freshAccounts,
+            categories: freshCategories,
+            tags: freshTags,
+            suggestions: freshSuggestions,
+          });
+        }
+      } catch {
+        // При офлайн оставаме с кешираните данни
+      }
     }
-    init();
+    void init();
+    return () => {
+      active = false;
+    };
   }, [supabase]);
 
   const catById = useMemo(() => new Map(categories.map((c) => [c.id, c])), [categories]);
+  const accById = useMemo(() => new Map(accounts.map((a) => [a.id, a])), [accounts]);
 
   const parentCategories = useMemo(
     () => categories.filter((c) => !c.parent_id && c.type === txType),
@@ -295,16 +361,50 @@ export default function AddTransactionPage() {
     }
   }
 
-  async function saveTransaction(keepAdding: boolean) {
+  function resetFormAfterSave(toastText: string, resetSplits: boolean) {
+    setAmount('');
+    setNote('');
+    setIsRefund(false);
+    setAiBanner(null);
+    setDuplicateWarning(null);
+    if (resetSplits) {
+      setSplitRows([
+        { key: `s-${splitCounterRef.current++}`, categoryId: '', amount: '', note: '' },
+        { key: `s-${splitCounterRef.current++}`, categoryId: '', amount: '', note: '' },
+      ]);
+    }
+    setOccurredAt(getLocalDateTimeValue());
+    setSavedToast(toastText);
+    setTimeout(() => setSavedToast(null), 3200);
+  }
+
+  async function saveTransaction(keepAdding: boolean, bypassDuplicateCheck = false) {
     setErrorMsg(null);
+    if (!bypassDuplicateCheck) {
+      setDuplicateWarning(null);
+    }
+
     if (!householdId || !accountId) {
       setErrorMsg('Избери сметка.');
       return;
     }
 
     const occurredIso = occurredAt ? new Date(occurredAt).toISOString() : new Date().toISOString();
-    const { data: userRes } = await supabase.auth.getUser();
-    const userId = userRes.user?.id ?? null;
+    const isOnline = typeof navigator === 'undefined' ? true : navigator.onLine;
+
+    let userId: string | null = cachedUserId;
+    if (isOnline && !userId) {
+      try {
+        const { data: userRes } = await supabase.auth.getUser();
+        userId = userRes.user?.id ?? null;
+      } catch {
+        // Оставаме с кеширания userId при network проблем
+      }
+    }
+
+    // Изграждаме редовете за запис (Split или единична транзакция) с уникален client_tx_id
+    let txItems: OfflineTxItem[] = [];
+    let duplicateCheckAmount = 0;
 
     if (isSplit && txType !== 'transfer') {
       const validRows = splitRows
@@ -328,21 +428,21 @@ export default function AddTransactionPage() {
         return;
       }
 
-      setSaving(true);
-      const groupId = generateUuid();
+      const groupId = generateClientUuid();
       const baseNote = note.trim();
 
-      const insertPayload = validRows.map((r) => {
+      txItems = validRows.map((r) => {
         const lineNote = r.note.trim();
         const combinedNote =
           baseNote && lineNote ? `${baseNote} — ${lineNote}` : lineNote || baseNote || null;
         const amt = txType === 'expense' && isRefund ? -Math.abs(r.val) : Math.abs(r.val);
 
         return {
+          client_tx_id: generateClientUuid(),
           household_id: householdId,
           occurred_at: occurredIso,
           type: txType,
-          amount_eur: amt,
+          amount_eur: Math.round(amt * 100) / 100,
           account_id: accountId,
           to_account_id: null,
           category_id: r.categoryId,
@@ -353,102 +453,140 @@ export default function AddTransactionPage() {
         };
       });
 
+      const sumTotal = validRows.reduce((s, r) => s + r.val, 0);
+      duplicateCheckAmount = txType === 'expense' && isRefund ? -Math.abs(sumTotal) : Math.abs(sumTotal);
+    } else {
+      const parsed = parseFloat(amount.replace(',', '.'));
+      if (!parsed || parsed <= 0) {
+        setErrorMsg('Въведи валидна сума по-голяма от 0.');
+        return;
+      }
+      if (txType === 'transfer' && accountId === toAccountId) {
+        setErrorMsg('Изходната и целевата сметка трябва да са различни.');
+        return;
+      }
+      if (txType !== 'transfer' && !categoryId) {
+        setErrorMsg('Избери категория.');
+        return;
+      }
+
+      const finalAmount = txType === 'expense' && isRefund ? -Math.abs(parsed) : Math.abs(parsed);
+      duplicateCheckAmount = Math.round(finalAmount * 100) / 100;
+
+      txItems = [
+        {
+          client_tx_id: generateClientUuid(),
+          household_id: householdId,
+          occurred_at: occurredIso,
+          type: txType,
+          amount_eur: duplicateCheckAmount,
+          account_id: accountId,
+          to_account_id: txType === 'transfer' ? toAccountId : null,
+          category_id: txType === 'transfer' ? null : categoryId,
+          note: note.trim() || null,
+          is_refund: txType === 'expense' && isRefund,
+          split_group_id: null,
+          created_by: userId,
+        },
+      ];
+    }
+
+    const tagsToAttach = txType === 'transfer' ? [] : selectedTags;
+
+    // Ако сме офлайн -> записваме директно в локалната офлайн опашка
+    if (!isOnline) {
+      enqueueOfflineEntry({ items: txItems, tagIds: tagsToAttach });
+      resetFormAfterSave('Записано офлайн — ще се синхронизира при интернет!', isSplit);
+      return;
+    }
+
+    setSaving(true);
+
+    // Fuzzy проверка за вероятен дубликат преди запис (освен ако потребителят не е натиснал „Запиши въпреки това“)
+    if (!bypassDuplicateCheck) {
+      try {
+        let candidate = await findFuzzyDuplicate(supabase, {
+          householdId,
+          accountId,
+          type: txType,
+          amountEur: duplicateCheckAmount,
+          occurredAt: occurredIso,
+        });
+
+        // При Split проверяваме и отделните редове, ако общата сума не съвпада
+        if (!candidate && isSplit && txItems.length > 1) {
+          for (const item of txItems) {
+            candidate = await findFuzzyDuplicate(supabase, {
+              householdId,
+              accountId,
+              type: item.type,
+              amountEur: item.amount_eur,
+              occurredAt: occurredIso,
+            });
+            if (candidate) break;
+          }
+        }
+
+        if (candidate) {
+          setDuplicateWarning({ candidate, keepAdding });
+          setSaving(false);
+          if (typeof window !== 'undefined') {
+            window.scrollTo({ top: 0, behavior: 'smooth' });
+          }
+          return;
+        }
+      } catch (err) {
+        if (isNetworkError(err)) {
+          enqueueOfflineEntry({ items: txItems, tagIds: tagsToAttach });
+          setSaving(false);
+          resetFormAfterSave('Няма връзка — записано в офлайн опашката!', isSplit);
+          return;
+        }
+      }
+    }
+
+    try {
       const { data: created, error } = await supabase
         .from('transactions')
-        .insert(insertPayload)
+        .insert(txItems)
         .select('id');
 
       if (error) {
+        if (isNetworkError(error)) {
+          enqueueOfflineEntry({ items: txItems, tagIds: tagsToAttach });
+          setSaving(false);
+          resetFormAfterSave('Няма връзка — записано в офлайн опашката!', isSplit);
+          return;
+        }
         setErrorMsg('Грешка при запис: ' + error.message);
         setSaving(false);
         return;
       }
 
-      if (created && selectedTags.length > 0) {
+      if (created && tagsToAttach.length > 0) {
         const tagLinks = created.flatMap((tx) =>
-          selectedTags.map((tag_id) => ({ transaction_id: tx.id, tag_id }))
+          tagsToAttach.map((tag_id) => ({ transaction_id: tx.id, tag_id }))
         );
         await supabase.from('transaction_tags').insert(tagLinks);
       }
 
       setSaving(false);
+      setDuplicateWarning(null);
       if (keepAdding) {
-        setAmount('');
-        setNote('');
-        setIsRefund(false);
-        setAiBanner(null);
-        setSplitRows([
-          { key: `s-${splitCounterRef.current++}`, categoryId: '', amount: '', note: '' },
-          { key: `s-${splitCounterRef.current++}`, categoryId: '', amount: '', note: '' },
-        ]);
-        setOccurredAt(getLocalDateTimeValue());
-        setSavedToast(true);
-        setTimeout(() => setSavedToast(false), 2500);
+        resetFormAfterSave('Записано!', isSplit);
       } else {
         router.push('/');
         router.refresh();
       }
-      return;
-    }
-
-    const parsed = parseFloat(amount.replace(',', '.'));
-    if (!parsed || parsed <= 0) {
-      setErrorMsg('Въведи валидна сума по-голяма от 0.');
-      return;
-    }
-    if (txType === 'transfer' && accountId === toAccountId) {
-      setErrorMsg('Изходната и целевата сметка трябва да са различни.');
-      return;
-    }
-    if (txType !== 'transfer' && !categoryId) {
-      setErrorMsg('Избери категория.');
-      return;
-    }
-
-    setSaving(true);
-    const finalAmount = txType === 'expense' && isRefund ? -Math.abs(parsed) : Math.abs(parsed);
-
-    const { data: tx, error } = await supabase
-      .from('transactions')
-      .insert({
-        household_id: householdId,
-        occurred_at: occurredIso,
-        type: txType,
-        amount_eur: finalAmount,
-        account_id: accountId,
-        to_account_id: txType === 'transfer' ? toAccountId : null,
-        category_id: txType === 'transfer' ? null : categoryId,
-        note: note.trim() || null,
-        is_refund: txType === 'expense' && isRefund,
-        created_by: userId,
-      })
-      .select('id')
-      .single();
-
-    if (error) {
-      setErrorMsg('Грешка при запис: ' + error.message);
+    } catch (err) {
+      if (isNetworkError(err)) {
+        enqueueOfflineEntry({ items: txItems, tagIds: tagsToAttach });
+        setSaving(false);
+        resetFormAfterSave('Няма връзка — записано в офлайн опашката!', isSplit);
+        return;
+      }
+      setErrorMsg('Грешка при запис: ' + (err instanceof Error ? err.message : 'Неизвестна грешка'));
       setSaving(false);
-      return;
-    }
-
-    if (tx && selectedTags.length > 0) {
-      await supabase
-        .from('transaction_tags')
-        .insert(selectedTags.map((tag_id) => ({ transaction_id: tx.id, tag_id })));
-    }
-
-    setSaving(false);
-    if (keepAdding) {
-      setAmount('');
-      setNote('');
-      setIsRefund(false);
-      setAiBanner(null);
-      setOccurredAt(getLocalDateTimeValue());
-      setSavedToast(true);
-      setTimeout(() => setSavedToast(false), 2500);
-    } else {
-      router.push('/');
-      router.refresh();
     }
   }
 
@@ -459,32 +597,32 @@ export default function AddTransactionPage() {
   }
 
   return (
-    <div className="space-y-5">
+    <div className="space-y-5 min-w-0">
       {/* HEADER */}
-      <div className="flex items-center justify-between">
-        <div className="flex items-center gap-3">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-3 min-w-0">
           <Link
             href="/"
-            className="p-2.5 rounded-2xl bg-white/[0.04] border border-white/[0.08] text-zinc-400 hover:text-white transition"
+            className="p-2.5 rounded-2xl bg-white/[0.04] border border-white/[0.08] text-zinc-400 hover:text-white transition shrink-0"
           >
             <ArrowLeft className="w-4 h-4" />
           </Link>
-          <div>
-            <h1 className="text-2xl font-bold tracking-tight text-white">Нова транзакция</h1>
+          <div className="min-w-0">
+            <h1 className="text-2xl font-bold tracking-tight text-white truncate">Нова транзакция</h1>
             <p className="text-xs text-zinc-400">AI скенер на бележки, Split и умни подсказки</p>
           </div>
         </div>
 
         {savedToast && (
           <div className="flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 text-xs font-medium">
-            <Check className="w-3.5 h-3.5" /> Записано!
+            <Check className="w-3.5 h-3.5 shrink-0" /> {savedToast}
           </div>
         )}
       </div>
 
       {/* AI QUICK-ADD & RECEIPT SCANNER (OCR + AUTO-SPLIT) */}
       <div className="rounded-3xl bg-gradient-to-r from-violet-500/[0.1] via-[#111524] to-emerald-500/[0.08] border border-violet-400/25 p-4 space-y-2.5">
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2 min-w-0">
           <input
             ref={fileInputRef}
             type="file"
@@ -517,7 +655,7 @@ export default function AddTransactionPage() {
               }
             }}
             disabled={aiLoading}
-            className="flex-1 rounded-2xl bg-black/35 border border-white/[0.1] px-3.5 py-2.5 text-xs sm:text-sm text-white placeholder:text-zinc-500 outline-none focus:border-violet-400"
+            className="flex-1 min-w-0 rounded-2xl bg-black/35 border border-white/[0.1] px-3.5 py-2.5 text-xs sm:text-sm text-white placeholder:text-zinc-500 outline-none focus:border-violet-400"
           />
 
           <button
@@ -538,6 +676,56 @@ export default function AddTransactionPage() {
           </p>
         )}
       </div>
+
+      {/* ПРЕДУПРЕЖДЕНИЕ ЗА ВЕРОЯТЕН ДУБЛИКАТ */}
+      {duplicateWarning && (
+        <div className="rounded-3xl bg-amber-500/15 border border-amber-400/45 p-4 space-y-3">
+          <div className="flex items-start gap-2.5">
+            <AlertTriangle className="w-5 h-5 text-amber-300 shrink-0 mt-0.5" />
+            <div className="space-y-1 min-w-0">
+              <p className="text-sm font-bold text-amber-200">
+                Открит е вероятен дубликат!
+              </p>
+              <p className="text-xs text-zinc-200 leading-relaxed break-words">
+                Вече има подобна транзакция по тази сметка (в рамките на ±0.02 € и ±2 дни):
+              </p>
+              <div className="rounded-2xl bg-black/30 border border-amber-400/25 px-3 py-2 text-xs text-zinc-100 flex flex-wrap items-center gap-x-3 gap-y-1">
+                <span className="font-bold text-amber-200 tabular-nums">
+                  {fmtEur(Number(duplicateWarning.candidate.amount_eur))}
+                </span>
+                <span>• {duplicateWarning.candidate.note || 'Без бележка'}</span>
+                <span className="text-zinc-300">
+                  • {formatDateTimeBg(duplicateWarning.candidate.occurred_at)}
+                </span>
+                {accById.get(duplicateWarning.candidate.account_id) && (
+                  <span className="text-zinc-400">
+                    • {accById.get(duplicateWarning.candidate.account_id)!.name}
+                  </span>
+                )}
+              </div>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-end gap-2">
+            <button
+              type="button"
+              disabled={saving}
+              onClick={() => setDuplicateWarning(null)}
+              className="px-4 py-2 rounded-xl bg-white/[0.08] hover:bg-white/[0.14] text-zinc-200 text-xs font-semibold transition"
+            >
+              Откажи
+            </button>
+            <button
+              type="button"
+              disabled={saving}
+              onClick={() => saveTransaction(duplicateWarning.keepAdding, true)}
+              className="px-4 py-2 rounded-xl bg-amber-400 hover:bg-amber-300 text-zinc-950 text-xs font-bold transition disabled:opacity-50"
+            >
+              {saving ? 'Записване...' : 'Запиши въпреки това'}
+            </button>
+          </div>
+        </div>
+      )}
 
       {errorMsg && (
         <div className="rounded-2xl bg-rose-500/10 border border-rose-500/30 px-4 py-3 text-sm text-rose-300">

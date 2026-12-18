@@ -140,6 +140,26 @@ export interface SavingsGoal {
   is_completed: boolean;
 }
 
+export interface PendingTransaction {
+  id: string;
+  household_id: string;
+  occurred_at: string;
+  type: 'expense' | 'income';
+  amount_eur: number;
+  original_amount: number | null;
+  original_currency: string | null;
+  merchant: string | null;
+  raw_subject: string | null;
+  raw_snippet: string | null;
+  account_id: string | null;
+  suggested_category_id: string | null;
+  external_hash: string;
+  duplicate_of_tx_id: string | null;
+  matched_plan_id: string | null;
+  status: 'pending' | 'approved' | 'rejected';
+  created_at: string;
+}
+
 export function fmtEur(val: number) {
   return new Intl.NumberFormat('bg-BG', {
     style: 'currency',

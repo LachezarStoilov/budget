@@ -1,5 +1,6 @@
 'use client';
 
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
 import {
@@ -12,11 +13,14 @@ import {
   TrendingUp,
   FolderKanban,
   BarChart3,
+  Inbox,
 } from 'lucide-react';
 import { createClient } from '@/lib/supabase/client';
+import OfflineSyncBanner from '@/components/OfflineSyncBanner';
 
 const navItems = [
   { href: '/', label: 'Табло', icon: LayoutGrid },
+  { href: '/inbox', label: 'Входящи', icon: Inbox },
   { href: '/transactions', label: 'История', icon: ReceiptText },
   { href: '/projects', label: 'Проекти', icon: FolderKanban },
   { href: '/cashflow', label: 'Cash Flow', icon: TrendingUp },
@@ -27,7 +31,59 @@ const navItems = [
 export default function AppLayout({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
   const router = useRouter();
-  const supabase = createClient();
+  const supabase = useMemo(() => createClient(), []);
+  const [pendingInboxCount, setPendingInboxCount] = useState(0);
+
+  const loadInboxCount = useCallback(async () => {
+    if (typeof navigator !== 'undefined' && !navigator.onLine) return;
+    try {
+      const { count } = await supabase
+        .from('pending_transactions')
+        .select('id', { count: 'exact', head: true })
+        .eq('status', 'pending');
+      if (typeof count === 'number') {
+        setPendingInboxCount(count);
+      }
+    } catch {
+      // Игнорираме грешка при офлайн
+    }
+  }, [supabase]);
+
+  useEffect(() => {
+    let active = true;
+    async function fetchCount() {
+      if (typeof navigator !== 'undefined' && !navigator.onLine) return;
+      try {
+        const { count } = await supabase
+          .from('pending_transactions')
+          .select('id', { count: 'exact', head: true })
+          .eq('status', 'pending');
+        if (active && typeof count === 'number') {
+          setPendingInboxCount(count);
+        }
+      } catch {
+        // Игнорираме грешка при офлайн
+      }
+    }
+    void fetchCount();
+    return () => {
+      active = false;
+    };
+  }, [supabase, pathname]);
+
+  useEffect(() => {
+    function handleUpdate() {
+      loadInboxCount();
+    }
+    window.addEventListener('budgetflow:inbox-updated', handleUpdate);
+    window.addEventListener('focus', handleUpdate);
+    window.addEventListener('online', handleUpdate);
+    return () => {
+      window.removeEventListener('budgetflow:inbox-updated', handleUpdate);
+      window.removeEventListener('focus', handleUpdate);
+      window.removeEventListener('online', handleUpdate);
+    };
+  }, [loadInboxCount]);
 
   async function handleLogout() {
     await supabase.auth.signOut();
@@ -48,6 +104,22 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
           <span className="font-bold text-sm text-white">BudgetFlow</span>
         </Link>
         <div className="flex items-center gap-1.5">
+          <Link
+            href="/inbox"
+            aria-label="Входящи"
+            className={`relative p-2 rounded-xl border transition ${
+              pathname === '/inbox'
+                ? 'bg-emerald-500/15 border-emerald-400/40 text-emerald-300'
+                : 'bg-white/[0.04] border-white/[0.08] text-zinc-400'
+            }`}
+          >
+            <Inbox className="w-4 h-4" />
+            {pendingInboxCount > 0 && (
+              <span className="absolute -top-1.5 -right-1.5 min-w-[18px] h-[18px] px-1 rounded-full bg-amber-500 text-zinc-950 text-[10px] font-extrabold flex items-center justify-center shadow shadow-amber-500/40 tabular-nums">
+                {pendingInboxCount > 99 ? '99+' : pendingInboxCount}
+              </span>
+            )}
+          </Link>
           <Link
             href="/analytics"
             aria-label="Анализи"
@@ -104,18 +176,26 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
           <nav className="space-y-1 flex-1">
             {navItems.map(({ href, label, icon: Icon }) => {
               const active = pathname === href;
+              const isInbox = href === '/inbox';
               return (
                 <Link
                   key={href}
                   href={href}
-                  className={`flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm font-medium transition ${
+                  className={`flex items-center justify-between gap-3 px-3.5 py-2.5 rounded-xl text-sm font-medium transition ${
                     active
                       ? 'bg-white/[0.08] text-white shadow-inner border border-white/[0.06]'
                       : 'text-zinc-400 hover:text-zinc-100 hover:bg-white/[0.04]'
                   }`}
                 >
-                  <Icon className={`w-4 h-4 ${active ? 'text-emerald-400' : ''}`} />
-                  {label}
+                  <span className="flex items-center gap-3">
+                    <Icon className={`w-4 h-4 ${active ? 'text-emerald-400' : ''}`} />
+                    {label}
+                  </span>
+                  {isInbox && pendingInboxCount > 0 && (
+                    <span className="min-w-[20px] h-5 px-1.5 rounded-full bg-amber-500 text-zinc-950 text-[11px] font-extrabold flex items-center justify-center tabular-nums">
+                      {pendingInboxCount > 99 ? '99+' : pendingInboxCount}
+                    </span>
+                  )}
                 </Link>
               );
             })}
@@ -133,6 +213,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
         {/* ОСНОВНО СЪДЪРЖАНИЕ (min-w-0 w-full фиксира Safari/iOS overflow) */}
         <main className="flex-1 min-w-0 w-full md:pl-64 pb-28 md:pb-10">
           <div className="w-full max-w-6xl mx-auto px-3 sm:px-6 lg:px-8 py-4 sm:py-8">
+            <OfflineSyncBanner />
             {children}
           </div>
         </main>

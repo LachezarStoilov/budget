@@ -1,5 +1,6 @@
 import type { Metadata, Viewport } from 'next';
 import { Inter } from 'next/font/google';
+import ServiceWorkerRegister from '@/components/ServiceWorkerRegister';
 import './globals.css';
 
 const inter = Inter({
@@ -25,6 +26,7 @@ export default function RootLayout({
   return (
     <html lang="bg" className={inter.variable}>
       <body className="font-sans bg-[#07080d] text-zinc-100 antialiased selection:bg-emerald-500/30">
+        <ServiceWorkerRegister />
         {children}
       </body>
     </html>
