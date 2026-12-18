@@ -36,12 +36,12 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
   }
 
   return (
-    <div className="min-h-screen bg-[#07080d] text-zinc-100 relative overflow-x-hidden">
+    <div className="min-h-screen w-full max-w-full bg-[#07080d] text-zinc-100 relative overflow-x-clip">
       <div className="pointer-events-none fixed inset-x-0 -top-40 h-96 bg-[radial-gradient(ellipse_at_top,_rgba(16,185,129,0.12),_transparent_65%)]" />
 
-      {/* MOBILE TOP BAR (Лого + Анализи + Настройки + Изход) */}
-      <header className="md:hidden sticky top-0 z-40 bg-[#07080d]/85 backdrop-blur-xl border-b border-white/[0.06] px-4 py-3 flex items-center justify-between">
-        <Link href="/" className="flex items-center gap-2.5">
+      {/* MOBILE TOP BAR */}
+      <header className="md:hidden sticky top-0 z-40 w-full bg-[#07080d]/90 backdrop-blur-xl border-b border-white/[0.06] px-3.5 py-2.5 flex items-center justify-between">
+        <Link href="/" className="flex items-center gap-2">
           <div className="w-8 h-8 rounded-xl bg-gradient-to-br from-emerald-400 to-teal-600 flex items-center justify-center">
             <Wallet className="w-4 h-4 text-zinc-950" />
           </div>
@@ -80,7 +80,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
         </div>
       </header>
 
-      <div className="flex min-h-screen relative z-10">
+      <div className="flex min-h-screen w-full relative z-10">
         {/* DESKTOP SIDEBAR */}
         <aside className="hidden md:flex md:w-64 md:flex-col md:fixed md:inset-y-0 border-r border-white/[0.06] bg-[#0b0d14]/90 backdrop-blur-xl px-4 py-6">
           <div className="flex items-center gap-3 px-2 mb-8">
@@ -130,17 +130,17 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
           </button>
         </aside>
 
-        {/* ОСНОВНО СЪДЪРЖАНИЕ */}
-        <main className="flex-1 md:pl-64 pb-28 md:pb-10">
-          <div className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 py-5 sm:py-8">
+        {/* ОСНОВНО СЪДЪРЖАНИЕ (min-w-0 w-full фиксира Safari/iOS overflow) */}
+        <main className="flex-1 min-w-0 w-full md:pl-64 pb-28 md:pb-10">
+          <div className="w-full max-w-6xl mx-auto px-3 sm:px-6 lg:px-8 py-4 sm:py-8">
             {children}
           </div>
         </main>
       </div>
 
       {/* MOBILE FLOATING GLASS DOCK */}
-      <nav className="md:hidden fixed bottom-4 inset-x-3 z-50">
-        <div className="max-w-md mx-auto bg-[#12151f]/90 backdrop-blur-xl border border-white/[0.09] rounded-3xl px-2 py-2 shadow-2xl shadow-black/60 grid grid-cols-5 items-center">
+      <nav className="md:hidden fixed bottom-3 inset-x-3 z-50">
+        <div className="max-w-md mx-auto bg-[#12151f]/95 backdrop-blur-xl border border-white/[0.09] rounded-3xl px-2 py-2 shadow-2xl shadow-black/60 grid grid-cols-5 items-center">
           <Link
             href="/"
             className={`flex flex-col items-center gap-0.5 py-1 text-[10px] font-medium ${

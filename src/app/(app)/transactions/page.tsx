@@ -99,7 +99,6 @@ export default function TransactionsPage() {
     loadMeta();
   }, [supabase]);
 
-  // SERVER-SIDE ЗАЯВКА (фиксира 1000-редовия лимит при #тагове и търсене в историята)
   useEffect(() => {
     if (!monthDate && !allTime) return;
     let active = true;
@@ -107,7 +106,6 @@ export default function TransactionsPage() {
     async function loadTxs() {
       setLoading(true);
 
-      // 1. При избран #таг: взимаме всички ID-та директно от transaction_tags
       let tagTxIds: string[] | null = null;
       if (selectedTagId) {
         const collected: string[] = [];
@@ -133,7 +131,6 @@ export default function TransactionsPage() {
         }
       }
 
-      // 2. При избрана категория: взимаме и подкатегориите ѝ
       let catFilterIds: string[] | null = null;
       if (selectedCatId) {
         const children = categories.filter((c) => c.parent_id === selectedCatId).map((c) => c.id);
@@ -152,7 +149,6 @@ export default function TransactionsPage() {
       let rows: FullTx[] = [];
 
       if (tagTxIds) {
-        // Зареждаме на партиди по 200 ID-та (безопасно за URL дължината на PostgREST)
         for (let i = 0; i < tagTxIds.length; i += 200) {
           const chunk = tagTxIds.slice(i, i + 200);
           let q = supabase.from('transactions').select(TX_SELECT).in('id', chunk);
@@ -188,8 +184,6 @@ export default function TransactionsPage() {
 
   const catById = useMemo(() => new Map(categories.map((c) => [c.id, c])), [categories]);
   const accById = useMemo(() => new Map(accounts.map((a) => [a.id, a])), [accounts]);
-
-  // Само активните (неархивирани) родителски категории в падащия филтър
   const activeParentCategories = useMemo(
     () => categories.filter((c) => !c.parent_id && !c.is_archived),
     [categories]
@@ -242,27 +236,19 @@ export default function TransactionsPage() {
     if (!editingTx) return;
 
     const parsed = parseFloat(editAmount.replace(',', '.'));
-    if (isNaN(parsed) || parsed <= 0) {
-      alert('Въведи валидна сума.');
-      return;
-    }
+    if (isNaN(parsed) || parsed <= 0) return alert('Въведи валидна сума.');
     if (editType === 'transfer' && editAccountId === editToAccountId) {
-      alert('Сметките за прехвърляне трябва да са различни.');
-      return;
+      return alert('Сметките за прехвърляне трябва да са различни.');
     }
     if ((editType === 'expense' || editType === 'income') && !editCategoryId) {
-      alert('Избери категория.');
-      return;
+      return alert('Избери категория.');
     }
 
     setSavingEdit(true);
 
     let finalAmount = Math.abs(parsed);
-    if (editType === 'expense' && editIsRefund) {
-      finalAmount = -Math.abs(parsed);
-    } else if (editType === 'adjustment' && Number(editingTx.amount_eur) < 0) {
-      finalAmount = -Math.abs(parsed);
-    }
+    if (editType === 'expense' && editIsRefund) finalAmount = -Math.abs(parsed);
+    else if (editType === 'adjustment' && Number(editingTx.amount_eur) < 0) finalAmount = -Math.abs(parsed);
 
     const { error } = await supabase
       .from('transactions')
@@ -307,7 +293,6 @@ export default function TransactionsPage() {
     }
   }
 
-  // Локално дофилтриране (по име на категория при търсене)
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
     return txs.filter((tx) => {
@@ -390,20 +375,20 @@ export default function TransactionsPage() {
     : '...';
 
   return (
-    <div className="space-y-5">
+    <div className="space-y-4 sm:space-y-5 w-full min-w-0">
       {/* HEADER */}
-      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
-        <div>
-          <div className="flex items-center gap-3">
-            <h1 className="text-2xl font-bold tracking-tight text-white">История ден по ден</h1>
+      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+        <div className="min-w-0">
+          <div className="flex items-center gap-2.5 flex-wrap">
+            <h1 className="text-xl sm:text-2xl font-bold tracking-tight text-white">История</h1>
             {toast && (
-              <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 text-xs">
+              <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 text-xs">
                 <Check className="w-3 h-3" /> {toast}
               </span>
             )}
           </div>
-          <p className="text-sm text-zinc-400">
-            Кликни върху транзакция за редакция или филтрирай по #таг за всички месеци
+          <p className="text-xs sm:text-sm text-zinc-400">
+            Кликни върху транзакция за редакция или филтрирай по #таг
           </p>
         </div>
 
@@ -418,7 +403,7 @@ export default function TransactionsPage() {
             }`}
           >
             <Calendar className="w-3.5 h-3.5" />
-            {allTime ? 'Всички месеци' : 'Само месец'}
+            {allTime ? 'Всички' : 'Месец'}
           </button>
 
           {!allTime && (
@@ -431,7 +416,7 @@ export default function TransactionsPage() {
               >
                 <ChevronLeft className="w-4 h-4" />
               </button>
-              <span className="px-2 text-xs font-semibold capitalize text-white min-w-[125px] text-center">
+              <span className="px-1.5 text-xs font-semibold capitalize text-white min-w-[108px] text-center">
                 {monthLabel}
               </span>
               <button
@@ -448,23 +433,23 @@ export default function TransactionsPage() {
       </div>
 
       {/* ФИЛТРИ */}
-      <div className="rounded-3xl bg-white/[0.03] border border-white/[0.07] p-4 space-y-3">
-        <div className="grid grid-cols-1 sm:grid-cols-12 gap-3">
+      <div className="rounded-3xl bg-white/[0.03] border border-white/[0.07] p-3.5 sm:p-4 space-y-3">
+        <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5">
           <div className="sm:col-span-7 relative">
             <Search className="w-4 h-4 text-zinc-500 absolute left-3.5 top-1/2 -translate-y-1/2" />
             <input
               type="text"
-              placeholder="Търси бележка или категория (напр. Лидл, Вода, Кредит)..."
+              placeholder="Търси бележка или категория..."
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              className="w-full rounded-2xl bg-white/[0.04] border border-white/[0.08] pl-10 pr-4 py-2.5 text-sm text-white placeholder:text-zinc-500 outline-none focus:border-emerald-500/50"
+              className="w-full rounded-2xl bg-white/[0.04] border border-white/[0.08] pl-10 pr-3 py-2 text-sm text-white placeholder:text-zinc-500 outline-none focus:border-emerald-500/50"
             />
           </div>
 
           <select
             value={selectedCatId}
             onChange={(e) => setSelectedCatId(e.target.value)}
-            className="sm:col-span-5 rounded-2xl bg-[#12151f] border border-white/[0.08] px-3.5 py-2.5 text-sm text-zinc-200 outline-none"
+            className="sm:col-span-5 rounded-2xl bg-[#12151f] border border-white/[0.08] px-3 py-2 text-sm text-zinc-200 outline-none"
           >
             <option value="">Всички категории</option>
             {activeParentCategories.map((c) => (
@@ -476,9 +461,9 @@ export default function TransactionsPage() {
         </div>
 
         {tags.length > 0 && (
-          <div className="flex items-center gap-2 flex-wrap pt-1">
-            <span className="text-xs text-zinc-500 flex items-center gap-1">
-              <TagIcon className="w-3.5 h-3.5" /> Проекти:
+          <div className="flex items-center gap-1.5 flex-wrap pt-0.5">
+            <span className="text-[11px] text-zinc-500 flex items-center gap-1">
+              <TagIcon className="w-3 h-3" /> Проекти:
             </span>
             {tags.map((t) => {
               const active = selectedTagId === t.id;
@@ -487,7 +472,7 @@ export default function TransactionsPage() {
                   key={t.id}
                   type="button"
                   onClick={() => selectTag(t.id)}
-                  className={`px-3 py-1 rounded-full text-xs border transition ${
+                  className={`px-2.5 py-1 rounded-full text-[11px] border transition ${
                     active
                       ? 'bg-violet-500 text-white border-violet-400 font-semibold'
                       : 'bg-white/[0.03] border-white/[0.08] text-zinc-400 hover:text-white'
@@ -506,7 +491,7 @@ export default function TransactionsPage() {
                   setSearch('');
                   setAllTime(false);
                 }}
-                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs text-rose-300 bg-rose-500/10 hover:bg-rose-500/20"
+                className="inline-flex items-center gap-1 px-2 py-1 rounded-full text-[11px] text-rose-300 bg-rose-500/10"
               >
                 <X className="w-3 h-3" /> Изчисти
               </button>
@@ -515,26 +500,26 @@ export default function TransactionsPage() {
         )}
       </div>
 
-      {/* ОБОБЩЕНИЕ */}
-      <div className="grid grid-cols-3 gap-3">
-        <div className="rounded-2xl bg-white/[0.03] border border-white/[0.07] p-4">
-          <p className="text-xs text-zinc-400">Приходи</p>
-          <p className="mt-1 text-lg sm:text-xl font-bold text-emerald-400 tabular-nums">
+      {/* КОМПАКТНО ОБОБЩЕНИЕ (БЕЗ ОТРЯЗВАНЕ НА iPHONE) */}
+      <div className="grid grid-cols-3 gap-2 sm:gap-3">
+        <div className="min-w-0 rounded-2xl bg-white/[0.03] border border-white/[0.07] p-2.5 sm:p-4">
+          <p className="text-[11px] sm:text-xs text-zinc-400 truncate">Приходи</p>
+          <p className="mt-0.5 text-sm sm:text-xl font-bold text-emerald-400 tabular-nums truncate">
             {fmtEur(summary.inc)}
           </p>
         </div>
-        <div className="rounded-2xl bg-white/[0.03] border border-white/[0.07] p-4">
-          <p className="text-xs text-zinc-400">
-            {activeTagObj ? `Общо #${activeTagObj.name}` : 'Разходи'}
+        <div className="min-w-0 rounded-2xl bg-white/[0.03] border border-white/[0.07] p-2.5 sm:p-4">
+          <p className="text-[11px] sm:text-xs text-zinc-400 truncate">
+            {activeTagObj ? `#${activeTagObj.name}` : 'Разходи'}
           </p>
-          <p className="mt-1 text-lg sm:text-xl font-bold text-rose-400 tabular-nums">
+          <p className="mt-0.5 text-sm sm:text-xl font-bold text-rose-400 tabular-nums truncate">
             {fmtEur(summary.exp)}
           </p>
         </div>
-        <div className="rounded-2xl bg-white/[0.03] border border-white/[0.07] p-4">
-          <p className="text-xs text-zinc-400">Нето ({summary.count} бр.)</p>
+        <div className="min-w-0 rounded-2xl bg-white/[0.03] border border-white/[0.07] p-2.5 sm:p-4">
+          <p className="text-[11px] sm:text-xs text-zinc-400 truncate">Нето ({summary.count})</p>
           <p
-            className={`mt-1 text-lg sm:text-xl font-bold tabular-nums ${
+            className={`mt-0.5 text-sm sm:text-xl font-bold tabular-nums truncate ${
               summary.inc - summary.exp >= 0 ? 'text-sky-400' : 'text-amber-400'
             }`}
           >
@@ -554,27 +539,31 @@ export default function TransactionsPage() {
           Няма намерени транзакции за тези критерии.
         </div>
       ) : (
-        <div className="space-y-4">
+        <div className="space-y-3.5">
           {groupedByDay.map(([sortKey, day]) => (
             <div
               key={sortKey}
               className="rounded-3xl bg-white/[0.03] border border-white/[0.07] overflow-hidden"
             >
-              <div className="px-5 py-3 bg-white/[0.025] border-b border-white/[0.06] flex items-center justify-between gap-3">
-                <div className="flex items-center gap-2.5">
-                  <span className="text-xl font-bold text-white tabular-nums">{day.dayNum}</span>
-                  <span className="px-2 py-0.5 rounded-md bg-white/[0.08] text-[11px] font-semibold uppercase text-zinc-300">
+              <div className="px-3.5 sm:px-5 py-2.5 bg-white/[0.025] border-b border-white/[0.06] flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 min-w-0">
+                  <span className="text-lg sm:text-xl font-bold text-white tabular-nums">{day.dayNum}</span>
+                  <span className="px-1.5 py-0.5 rounded-md bg-white/[0.08] text-[10px] font-semibold uppercase text-zinc-300">
                     {day.weekday}
                   </span>
-                  <span className="text-xs text-zinc-500 capitalize">{day.monthYear}</span>
+                  <span className="text-[11px] text-zinc-500 capitalize truncate">{day.monthYear}</span>
                 </div>
 
-                <div className="flex items-center gap-4 text-xs font-semibold tabular-nums">
+                <div className="flex items-center gap-2.5 text-xs font-semibold tabular-nums shrink-0">
                   {day.dayIncome > 0 && (
-                    <span className="text-emerald-400">+{fmtEur(day.dayIncome)}</span>
+                    <span className="text-emerald-400 whitespace-nowrap">+{fmtEur(day.dayIncome)}</span>
                   )}
                   {day.dayExpense !== 0 && (
-                    <span className={day.dayExpense > 0 ? 'text-rose-400' : 'text-emerald-400'}>
+                    <span
+                      className={`whitespace-nowrap ${
+                        day.dayExpense > 0 ? 'text-rose-400' : 'text-emerald-400'
+                      }`}
+                    >
                       {day.dayExpense > 0
                         ? `-${fmtEur(day.dayExpense)}`
                         : `+${fmtEur(Math.abs(day.dayExpense))}`}
@@ -622,13 +611,13 @@ export default function TransactionsPage() {
                         key={tx.id}
                         onClick={() => openEditModal(tx)}
                         className={`${
-                          nested ? 'pl-12 pr-5 py-2.5 bg-black/25' : 'px-5 py-3.5'
-                        } flex items-center justify-between gap-3 hover:bg-white/[0.04] cursor-pointer group transition`}
+                          nested ? 'pl-9 sm:pl-12 pr-3.5 sm:pr-5 py-2.5 bg-black/25' : 'px-3.5 sm:px-5 py-3'
+                        } flex items-center justify-between gap-2.5 hover:bg-white/[0.04] cursor-pointer group transition`}
                       >
-                        <div className="flex items-center gap-3.5 min-w-0">
+                        <div className="flex items-center gap-2.5 sm:gap-3.5 min-w-0 flex-1">
                           <span
                             className={`${
-                              nested ? 'w-8 h-8 text-sm' : 'w-10 h-10 text-base'
+                              nested ? 'w-8 h-8 text-sm' : 'w-9 h-9 sm:w-10 sm:h-10 text-sm sm:text-base'
                             } rounded-xl flex items-center justify-center shrink-0`}
                             style={{ backgroundColor: `${parent?.color ?? '#38bdf8'}22` }}
                           >
@@ -639,19 +628,19 @@ export default function TransactionsPage() {
                             )}
                           </span>
 
-                          <div className="min-w-0">
-                            <div className="flex items-center gap-2">
+                          <div className="min-w-0 flex-1">
+                            <div className="flex items-center gap-1.5">
                               <p className="text-sm font-medium text-zinc-100 truncate">
                                 {tx.type === 'transfer'
                                   ? `${acc?.name ?? ''} → ${toAcc?.name ?? ''}`
                                   : tx.note || cat?.name || 'Корекция на салдо'}
                               </p>
-                              <Pencil className="w-3 h-3 text-zinc-500 opacity-0 group-hover:opacity-100 transition shrink-0" />
+                              <Pencil className="w-3 h-3 text-zinc-500 opacity-0 group-hover:opacity-100 transition shrink-0 hidden sm:inline" />
                             </div>
 
-                            <div className="flex items-center gap-1.5 text-xs text-zinc-400 flex-wrap mt-0.5">
+                            <div className="flex items-center gap-1 text-[11px] sm:text-xs text-zinc-400 flex-wrap mt-0.5">
                               {cat && (
-                                <span className="text-zinc-300">
+                                <span className="text-zinc-300 truncate max-w-[160px] sm:max-w-none">
                                   {parent && parent.id !== cat.id ? `${parent.name} › ${cat.name}` : cat.name}
                                 </span>
                               )}
@@ -671,7 +660,7 @@ export default function TransactionsPage() {
                                 txTags.map((tg) => (
                                   <span
                                     key={tg.id}
-                                    className="px-1.5 py-0.5 rounded-full bg-violet-500/20 text-violet-300 text-[11px]"
+                                    className="px-1.5 py-0.5 rounded-full bg-violet-500/20 text-violet-300 text-[10px]"
                                   >
                                     #{tg.name}
                                   </span>
@@ -681,7 +670,7 @@ export default function TransactionsPage() {
                         </div>
 
                         <span
-                          className={`text-sm font-semibold tabular-nums shrink-0 ${
+                          className={`text-xs sm:text-sm font-semibold tabular-nums whitespace-nowrap shrink-0 ${
                             tx.type === 'transfer'
                               ? 'text-sky-400'
                               : tx.type === 'income' || tx.amount_eur < 0
@@ -720,17 +709,17 @@ export default function TransactionsPage() {
                       <div key={entry.groupId}>
                         <div
                           onClick={() => setExpandedSplitId(isOpen ? null : entry.groupId)}
-                          className="px-5 py-3.5 flex items-center justify-between gap-3 hover:bg-white/[0.04] cursor-pointer transition"
+                          className="px-3.5 sm:px-5 py-3 flex items-center justify-between gap-2.5 hover:bg-white/[0.04] cursor-pointer transition"
                         >
-                          <div className="flex items-center gap-3.5 min-w-0">
-                            <span className="w-10 h-10 rounded-xl bg-amber-500/15 flex items-center justify-center shrink-0">
+                          <div className="flex items-center gap-2.5 sm:gap-3.5 min-w-0 flex-1">
+                            <span className="w-9 h-9 sm:w-10 sm:h-10 rounded-xl bg-amber-500/15 flex items-center justify-center shrink-0">
                               <Split className="w-4 h-4 text-amber-400" />
                             </span>
-                            <div className="min-w-0">
-                              <div className="flex items-center gap-2 flex-wrap">
+                            <div className="min-w-0 flex-1">
+                              <div className="flex items-center gap-1.5 flex-wrap">
                                 <p className="text-sm font-medium text-white truncate">{groupTitle}</p>
-                                <span className="px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-300 text-[10px] font-semibold">
-                                  Split • {entry.items.length} кат.
+                                <span className="px-1.5 py-0.5 rounded-full bg-amber-500/15 text-amber-300 text-[10px] font-semibold">
+                                  Split • {entry.items.length}
                                 </span>
                                 <ChevronDown
                                   className={`w-3.5 h-3.5 text-zinc-400 transition-transform ${
@@ -738,14 +727,14 @@ export default function TransactionsPage() {
                                   }`}
                                 />
                               </div>
-                              <div className="flex items-center gap-1.5 text-xs text-zinc-400 flex-wrap mt-0.5">
+                              <div className="flex items-center gap-1 text-[11px] text-zinc-400 flex-wrap mt-0.5">
                                 {acc && <span>{acc.name}</span>}
                                 <span>•</span>
                                 <span className="text-zinc-500">{timeStr}</span>
                                 {groupTags.map((tg) => (
                                   <span
                                     key={tg.id}
-                                    className="px-1.5 py-0.5 rounded-full bg-violet-500/20 text-violet-300 text-[11px]"
+                                    className="px-1.5 py-0.5 rounded-full bg-violet-500/20 text-violet-300 text-[10px]"
                                   >
                                     #{tg.name}
                                   </span>
@@ -755,7 +744,7 @@ export default function TransactionsPage() {
                           </div>
 
                           <span
-                            className={`text-sm font-bold tabular-nums shrink-0 ${
+                            className={`text-xs sm:text-sm font-bold tabular-nums whitespace-nowrap shrink-0 ${
                               isPositive ? 'text-emerald-400' : 'text-zinc-100'
                             }`}
                           >
@@ -798,7 +787,7 @@ export default function TransactionsPage() {
           <form
             onClick={(e) => e.stopPropagation()}
             onSubmit={handleSaveEdit}
-            className="w-full sm:max-w-lg max-h-[90vh] overflow-y-auto rounded-t-3xl sm:rounded-3xl bg-[#10131d] border border-white/[0.1] p-6 space-y-4 shadow-2xl"
+            className="w-full sm:max-w-lg max-h-[90vh] overflow-y-auto rounded-t-3xl sm:rounded-3xl bg-[#10131d] border border-white/[0.1] p-5 sm:p-6 space-y-4 shadow-2xl"
           >
             <div className="flex items-center justify-between border-b border-white/[0.07] pb-3">
               <h2 className="text-lg font-bold text-white">Редактирай транзакция</h2>
@@ -857,7 +846,7 @@ export default function TransactionsPage() {
                   required
                   value={editOccurredAt}
                   onChange={(e) => setEditOccurredAt(e.target.value)}
-                  className="w-full rounded-xl bg-white/[0.05] border border-white/[0.1] px-3 py-2.5 text-xs text-white outline-none h-[46px]"
+                  className="w-full rounded-xl bg-white/[0.05] border border-white/[0.1] px-2.5 py-2.5 text-xs text-white outline-none h-[46px]"
                 />
               </div>
             </div>

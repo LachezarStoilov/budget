@@ -32,7 +32,7 @@ export interface Tag {
   end_date?: string | null;
   status?: 'active' | 'completed';
   include_in_cashflow?: boolean;
-  cashflow_month?: string | null; // 'YYYY-MM'
+  cashflow_month?: string | null;
 }
 
 export interface ProjectBudgetItem {
@@ -41,7 +41,7 @@ export interface ProjectBudgetItem {
   tag_id: string;
   title: string;
   category_id: string | null;
-  planned_month: string | null; // 'YYYY-MM'
+  planned_month: string | null;
   amount_eur: number;
   include_in_cashflow?: boolean;
 }
@@ -75,8 +75,8 @@ export interface RecurringOccurrence {
   id: string;
   household_id: string;
   recurring_rule_id: string;
-  due_date: string; // 'YYYY-MM-DD'
-  year_month: string; // 'YYYY-MM'
+  due_date: string;
+  year_month: string;
   expected_amount: number;
   status: 'scheduled' | 'paid' | 'skipped';
   transaction_id: string | null;
@@ -85,13 +85,15 @@ export interface RecurringOccurrence {
 export interface CashflowPlan {
   id: string;
   household_id: string;
-  year_month: string; // 'YYYY-MM'
+  year_month: string;
   title: string;
   type: 'expense' | 'income';
   amount_eur: number;
   category_id: string | null;
   tag_id: string | null;
   is_one_off: boolean;
+  status?: 'planned' | 'paid' | 'skipped';
+  transaction_id?: string | null;
 }
 
 export interface MonthlyClosure {

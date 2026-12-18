@@ -21,6 +21,7 @@ import {
   SkipForward,
   ChevronDown,
   FolderKanban,
+  Link2,
 } from 'lucide-react';
 import {
   AreaChart,
@@ -84,6 +85,7 @@ export default function CashFlowPage() {
 
   const [horizon, setHorizon] = useState<3 | 6 | 12>(6);
   const [activeTab, setActiveTab] = useState<'plan' | 'schedule' | 'projects' | 'goals' | 'closures'>('schedule');
+  const [showMobileFull, setShowMobileFull] = useState(false);
 
   const [householdId, setHouseholdId] = useState('');
   const [variableOverride, setVariableOverride] = useState<number | null>(null);
@@ -108,7 +110,10 @@ export default function CashFlowPage() {
   const [toast, setToast] = useState<string | null>(null);
   const [reloadKey, setReloadKey] = useState(0);
 
-  // Форма: Ново правило / Кредит с опция "Вече е минало за този месец"
+  // Модал за свързване (Match) на планирано събитие с вече въведена транзакция
+  const [matchingPlan, setMatchingPlan] = useState<CashflowPlan | null>(null);
+
+  // Форма: Ново правило / Кредит
   const [rName, setRName] = useState('');
   const [rType, setRType] = useState<'expense' | 'income'>('expense');
   const [rAmount, setRAmount] = useState('');
@@ -188,9 +193,12 @@ export default function CashFlowPage() {
         supabase.from('monthly_closure_accounts').select('*'),
         supabase
           .from('transactions')
-          .select('occurred_at, type, amount_eur, category_id, recurring_rule_id, transaction_tags(tags(name))')
+          .select(
+            'id, occurred_at, type, amount_eur, category_id, note, recurring_rule_id, transaction_tags(tag_id, tags(name, is_project))'
+          )
           .gte('occurred_at', fourMonthsAgo)
           .in('type', ['expense', 'income'])
+          .order('occurred_at', { ascending: false })
           .limit(3000),
       ]);
 
@@ -222,7 +230,7 @@ export default function CashFlowPage() {
       if (closAccRes.data) setClosureAccounts(closAccRes.data as MonthlyClosureAccount[]);
       if (txRes.data) setHistTxs(txRes.data as unknown as HistTx[]);
 
-      // Авто-генериране на липсващи падежи за следващите 12 месеца
+      // Авто-генериране на липсващи падежи за 12 месеца
       if (hhId && loadedRules.length > 0) {
         const existingSet = new Set(loadedOccs.map((o) => `${o.recurring_rule_id}|${o.year_month}`));
         const toInsert: Record<string, unknown>[] = [];
@@ -271,7 +279,7 @@ export default function CashFlowPage() {
       }
       if (active) setOccurrences(loadedOccs);
 
-      // Похарченото по активни проекти
+      // Реално похарченото по активни проекти
       const activeProjectIds = loadedTags.filter((t) => t.is_project && t.status !== 'completed').map((t) => t.id);
       if (activeProjectIds.length > 0) {
         const { data: links } = await supabase
@@ -315,6 +323,7 @@ export default function CashFlowPage() {
 
   const catById = useMemo(() => new Map(categories.map((c) => [c.id, c])), [categories]);
   const accById = useMemo(() => new Map(accounts.map((a) => [a.id, a])), [accounts]);
+  const tagById = useMemo(() => new Map(tags.map((t) => [t.id, t])), [tags]);
   const ruleById = useMemo(() => new Map(rules.map((r) => [r.id, r])), [rules]);
   const currentYm = today ? toYearMonth(today) : '';
   const currentMonthLabel = today
@@ -331,6 +340,14 @@ export default function CashFlowPage() {
     [tags]
   );
 
+  const matchedPlanTxIds = useMemo(() => {
+    const s = new Set<string>();
+    for (const p of plans) {
+      if (p.transaction_id) s.add(p.transaction_id);
+    }
+    return s;
+  }, [plans]);
+
   const fixedCatIds = useMemo(() => {
     const s = new Set<string>();
     for (const r of rules) {
@@ -342,6 +359,42 @@ export default function CashFlowPage() {
     }
     return s;
   }, [rules, catById]);
+
+  // Помощник за показване на категорията (икона + Родител › Подкатегория)
+  function renderCatBadge(categoryId: string | null | undefined) {
+    if (!categoryId) {
+      return (
+        <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-white/[0.04] text-[10px] text-zinc-500">
+          Без категория
+        </span>
+      );
+    }
+    const cat = catById.get(categoryId);
+    if (!cat) return null;
+    const parent = cat.parent_id ? catById.get(cat.parent_id) : null;
+    const icon = parent ? parent.icon : cat.icon;
+    const color = parent ? parent.color : cat.color;
+    const label = parent ? `${parent.name} › ${cat.name}` : cat.name;
+
+    return (
+      <span
+        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-medium border"
+        style={{
+          backgroundColor: `${color}18`,
+          borderColor: `${color}38`,
+          color: '#e4e4e7',
+        }}
+      >
+        <span>{icon}</span>
+        <span className="truncate max-w-[165px]">{label}</span>
+      </span>
+    );
+  }
+
+  function catLabel(c: Category) {
+    const parent = c.parent_id ? catById.get(c.parent_id) : null;
+    return parent ? `${parent.icon} ${parent.name} → ${c.name}` : `${c.icon} ${c.name}`;
+  }
 
   const variableStats = useMemo(() => {
     if (!today) return { autoAvg: 0, limitsBase: 0, currentMonthSpent: 0 };
@@ -358,8 +411,12 @@ export default function CashFlowPage() {
 
     for (const tx of histTxs) {
       if (tx.type !== 'expense' || tx.recurring_rule_id) continue;
-      const txTags = (tx.transaction_tags ?? []).map((x) => x.tags?.name?.toLowerCase() ?? '');
-      if (txTags.includes('еднократен')) continue;
+      if (matchedPlanTxIds.has(tx.id)) continue;
+
+      const tagsList = tx.transaction_tags ?? [];
+      if (tagsList.some((x) => (x.tags?.name ?? '').toLowerCase() === 'еднократен' || x.tags?.is_project)) {
+        continue;
+      }
 
       const cat = tx.category_id ? catById.get(tx.category_id) : undefined;
       const parent = cat?.parent_id ? catById.get(cat.parent_id) : cat;
@@ -390,12 +447,32 @@ export default function CashFlowPage() {
       limitsBase: Math.round(limitsBase),
       currentMonthSpent: Math.max(0, Math.round(currentMonthSpent)),
     };
-  }, [today, histTxs, catById, fixedCatIds, budgets]);
+  }, [today, histTxs, catById, fixedCatIds, budgets, matchedPlanTxIds]);
 
-  const effectiveVariableMonthly =
-    variableOverride ?? (variableStats.limitsBase > 0 ? variableStats.limitsBase : variableStats.autoAvg);
+  // Изчислява променливите разходи за конкретен месец (вкл. сезонни корекции за зимни сметки)
+  function getVariableBudgetForMonth(ym: string) {
+    if (variableOverride != null) return variableOverride;
 
-  // Проекти в Cash Flow: влизат или ако главната чавка е включена, ИЛИ ако проектът има разписани пера с чавка CF
+    const defaults = new Map<string, number>();
+    const monthOvs = new Map<string, number>();
+    for (const b of budgets) {
+      const cat = catById.get(b.category_id);
+      if (!cat || cat.is_investment || fixedCatIds.has(cat.id)) continue;
+      if (b.year_month === 'DEFAULT') defaults.set(b.category_id, Number(b.limit_eur));
+      if (b.year_month === ym) monthOvs.set(b.category_id, Number(b.limit_eur));
+    }
+
+    const allIds = new Set([...defaults.keys(), ...monthOvs.keys()]);
+    if (allIds.size > 0) {
+      let sum = 0;
+      for (const id of allIds) sum += monthOvs.get(id) ?? defaults.get(id) ?? 0;
+      return Math.round(sum);
+    }
+    return variableStats.autoAvg;
+  }
+
+  const effectiveVariableMonthly = getVariableBudgetForMonth(currentYm);
+
   const projectCashflowEntries = useMemo(() => {
     const entries: { ym: string; label: string; amount: number; projectId: string }[] = [];
 
@@ -489,8 +566,10 @@ export default function CashFlowPage() {
         badges.push(pe.label);
       }
 
+      // Само НЕПЛАТЕНИТЕ (status === 'planned') събития влизат в прогнозата -> НУЛА двойно броене!
       for (const p of plans) {
         if (p.year_month !== ym) continue;
+        if (p.status === 'paid' || p.status === 'skipped') continue;
         if (p.type === 'income') {
           income += Number(p.amount_eur);
           badges.push(`+${p.title}`);
@@ -500,9 +579,10 @@ export default function CashFlowPage() {
         }
       }
 
+      const monthVarBudget = getVariableBudgetForMonth(ym);
       const variableExpense = isCurrent
-        ? Math.max(0, effectiveVariableMonthly - variableStats.currentMonthSpent)
-        : effectiveVariableMonthly;
+        ? Math.max(0, monthVarBudget - variableStats.currentMonthSpent)
+        : monthVarBudget;
 
       const net = income - fixedExpense - projectsAndPlans - variableExpense;
       const closing = opening + net;
@@ -525,6 +605,7 @@ export default function CashFlowPage() {
     }
 
     return rows;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
     today,
     horizon,
@@ -533,13 +614,20 @@ export default function CashFlowPage() {
     projectCashflowEntries,
     plans,
     totalCurrentBalance,
-    effectiveVariableMonthly,
+    variableOverride,
+    budgets,
+    variableStats.autoAvg,
     variableStats.currentMonthSpent,
   ]);
 
   const currentMonthOccurrences = useMemo(
     () => occurrences.filter((o) => o.year_month === currentYm),
     [occurrences, currentYm]
+  );
+
+  const currentMonthPlans = useMemo(
+    () => plans.filter((p) => p.year_month === currentYm),
+    [plans, currentYm]
   );
 
   const minPoint = useMemo(() => {
@@ -549,7 +637,6 @@ export default function CashFlowPage() {
 
   const endPoint = projection.length > 0 ? projection[projection.length - 1] : null;
 
-  // Контекст за AI Cash Flow Copilot
   const copilotContext = useMemo(
     () => ({
       today: today ? today.toISOString().slice(0, 10) : '',
@@ -597,6 +684,7 @@ export default function CashFlowPage() {
           amount_eur: a.amount_eur,
           category_id: a.category_id ?? null,
           is_one_off: true,
+          status: 'planned',
         });
       } else if (a.kind === 'add_rule') {
         await supabase.from('recurring_rules').insert({
@@ -640,7 +728,7 @@ export default function CashFlowPage() {
         );
       }
     }
-    notify(`Приложени са ${actions.length} AI действия в Cash Flow!`);
+    notify(`Приложени са ${actions.length} AI действия!`);
     setReloadKey((k) => k + 1);
   }
 
@@ -693,11 +781,7 @@ export default function CashFlowPage() {
     setRHasInstallments(false);
     setRTotalInst('');
     setRPaidInst('0');
-    notify(
-      rAlreadyPassed
-        ? 'Правилото е добавено (маркирано като минало за този месец).'
-        : 'Правилото е добавено и графикът е генериран.'
-    );
+    notify('Правилото е добавено в графика.');
     setReloadKey((k) => k + 1);
   }
 
@@ -747,19 +831,80 @@ export default function CashFlowPage() {
     }
     await supabase.from('recurring_rules').update(ruleUpdates).eq('id', rule.id);
 
-    notify(`Записано и отчетено: ${noteText}`);
+    notify(`Отчетено: ${noteText}`);
     setReloadKey((k) => k + 1);
   }
 
-  // Маркира като "вече е минало/отчетено в салдото" БЕЗ да създава нова транзакция
   async function handleSkipOccurrence(occ: RecurringOccurrence) {
     const nextStatus = occ.status === 'skipped' ? 'scheduled' : 'skipped';
     await supabase.from('recurring_occurrences').update({ status: nextStatus }).eq('id', occ.id);
-    notify(
-      nextStatus === 'skipped'
-        ? 'Отбелязано като минало (не се брои повторно този месец).'
-        : 'Върнато обратно в прогнозата за месеца.'
-    );
+    notify(nextStatus === 'skipped' ? 'Отбелязано като минало.' : 'Върнато в прогнозата.');
+    setReloadKey((k) => k + 1);
+  }
+
+  // ПЛАТИ ПЛАНИРАНО СЪБИТИЕ (създава транзакция, свързва я и го маркира като paid)
+  async function handlePayPlan(plan: CashflowPlan) {
+    if (!householdId) return;
+    const defaultAcc = accounts[0]?.id;
+    if (!defaultAcc) return alert('Няма налична сметка.');
+    if (
+      !confirm(
+        `Да запиша ли "${plan.title}" (${fmtEur(Number(plan.amount_eur))}) като реална транзакция и да го отчета в Cash Flow?`
+      )
+    ) {
+      return;
+    }
+
+    const { data: userRes } = await supabase.auth.getUser();
+    const { data: tx, error } = await supabase
+      .from('transactions')
+      .insert({
+        household_id: householdId,
+        occurred_at: new Date().toISOString(),
+        type: plan.type,
+        amount_eur: Number(plan.amount_eur),
+        account_id: defaultAcc,
+        category_id: plan.category_id,
+        note: plan.title,
+        created_by: userRes.user?.id ?? null,
+      })
+      .select('id')
+      .single();
+
+    if (error || !tx) return alert('Грешка: ' + (error?.message ?? ''));
+
+    if (plan.tag_id) {
+      await supabase.from('transaction_tags').insert({ transaction_id: tx.id, tag_id: plan.tag_id });
+    }
+
+    await supabase
+      .from('cashflow_plans')
+      .update({ status: 'paid', transaction_id: tx.id })
+      .eq('id', plan.id);
+
+    notify(`Платено и свързано: ${plan.title}`);
+    setReloadKey((k) => k + 1);
+  }
+
+  // СВЪРЖИ (MATCH) ПЛАНИРАНО СЪБИТИЕ С ВЕЧЕ ВЪВЕДЕНА ТРАНЗАКЦИЯ
+  async function handleMatchPlanToTx(plan: CashflowPlan, txId: string) {
+    const { error } = await supabase
+      .from('cashflow_plans')
+      .update({ status: 'paid', transaction_id: txId })
+      .eq('id', plan.id);
+    if (error) return alert('Грешка: ' + error.message);
+    setMatchingPlan(null);
+    notify(`"${plan.title}" е свързано с реалната транзакция!`);
+    setReloadKey((k) => k + 1);
+  }
+
+  async function handleTogglePlanStatus(plan: CashflowPlan) {
+    const nextStatus = plan.status === 'planned' || !plan.status ? 'skipped' : 'planned';
+    await supabase
+      .from('cashflow_plans')
+      .update({ status: nextStatus, transaction_id: nextStatus === 'planned' ? null : plan.transaction_id })
+      .eq('id', plan.id);
+    notify(nextStatus === 'skipped' ? 'Отбелязано като минало.' : 'Върнато в прогнозата.');
     setReloadKey((k) => k + 1);
   }
 
@@ -783,7 +928,7 @@ export default function CashFlowPage() {
       .from('tags')
       .update({ include_in_cashflow: include, cashflow_month: nextMonth })
       .eq('id', proj.id);
-    notify(include ? `#${proj.name} е включен в Cash Flow.` : `#${proj.name} е изваден от Cash Flow.`);
+    notify(include ? `#${proj.name} е включен в Cash Flow.` : `#${proj.name} е изваден.`);
     setReloadKey((k) => k + 1);
   }
 
@@ -801,6 +946,7 @@ export default function CashFlowPage() {
       category_id: pCategoryId || null,
       tag_id: pTagId || null,
       is_one_off: true,
+      status: 'planned',
     });
 
     if (error) return alert('Грешка: ' + error.message);
@@ -873,7 +1019,7 @@ export default function CashFlowPage() {
     if (adjRows.length > 0) {
       const { error: adjErr } = await supabase.from('transactions').insert(adjRows);
       if (adjErr) {
-        alert('Грешка при запис на корекция: ' + adjErr.message);
+        alert('Грешка: ' + adjErr.message);
         setClosingMonth(false);
         return;
       }
@@ -929,7 +1075,7 @@ export default function CashFlowPage() {
 
     if (closeErr || !closureRow) {
       setClosingMonth(false);
-      return alert('Грешка при приключване: ' + (closeErr?.message ?? ''));
+      return alert('Грешка: ' + (closeErr?.message ?? ''));
     }
 
     const prevAccMap = new Map<string, number>();
@@ -965,6 +1111,16 @@ export default function CashFlowPage() {
     setReloadKey((k) => k + 1);
   }
 
+  // Кандидат-транзакции за модала "Свържи (Match)" — сортирани по близост до сумата
+  const matchCandidates = useMemo(() => {
+    if (!matchingPlan) return [];
+    const targetAmt = Number(matchingPlan.amount_eur);
+    return histTxs
+      .filter((tx) => tx.type === matchingPlan.type && !matchedPlanTxIds.has(tx.id))
+      .sort((a, b) => Math.abs(Number(a.amount_eur) - targetAmt) - Math.abs(Number(b.amount_eur) - targetAmt))
+      .slice(0, 20);
+  }, [matchingPlan, histTxs, matchedPlanTxIds]);
+
   const closeMonthOptions = useMemo(() => {
     if (!today) return [];
     return [0, -1, -2].map((delta) => {
@@ -983,41 +1139,39 @@ export default function CashFlowPage() {
     return Math.round(diff * 100) / 100;
   }, [accounts, realBalances]);
 
-  function catLabel(c: Category) {
-    const parent = c.parent_id ? catById.get(c.parent_id) : null;
-    return parent ? `${parent.icon} ${parent.name} → ${c.name}` : `${c.icon} ${c.name}`;
-  }
+  const pendingMobileOccurrences = currentMonthOccurrences.filter((o) => o.status === 'scheduled');
+  const pendingMobilePlans = currentMonthPlans.filter((p) => !p.status || p.status === 'planned');
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-5 w-full min-w-0">
       {/* HEADER */}
-      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
-        <div>
-          <div className="flex items-center gap-3 flex-wrap">
-            <h1 className="text-2xl font-bold tracking-tight text-white">Cash Flow 2.0</h1>
+      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+        <div className="min-w-0">
+          <div className="flex items-center gap-2.5 flex-wrap">
+            <h1 className="text-xl sm:text-2xl font-bold tracking-tight text-white">Cash Flow</h1>
             {toast && (
-              <span className="inline-flex items-center gap-1 px-3 py-1 rounded-full bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 text-xs font-medium">
-                <Check className="w-3.5 h-3.5" /> {toast}
+              <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 text-xs font-medium">
+                <Check className="w-3 h-3" /> {toast}
               </span>
             )}
           </div>
-          <p className="text-sm text-zinc-400">
-            AI Copilot, План vs. Реалност, график с падежи, проекти и цели
+          <p className="text-xs sm:text-sm text-zinc-400">
+            Прогноза, падежи, проекти и План vs. Реалност
           </p>
         </div>
 
-        <div className="flex items-center gap-2.5 flex-wrap">
+        <div className="flex items-center gap-2 flex-wrap">
           <div className="flex items-center bg-white/[0.04] border border-white/[0.08] rounded-2xl p-1">
             {([3, 6, 12] as const).map((h) => (
               <button
                 key={h}
                 type="button"
                 onClick={() => setHorizon(h)}
-                className={`px-3 py-1.5 rounded-xl text-xs font-semibold transition ${
+                className={`px-2.5 sm:px-3 py-1.5 rounded-xl text-xs font-semibold transition ${
                   horizon === h ? 'bg-white text-zinc-950' : 'text-zinc-400 hover:text-white'
                 }`}
               >
-                {h} мес.
+                {h}м
               </button>
             ))}
           </div>
@@ -1025,718 +1179,642 @@ export default function CashFlowPage() {
           <button
             type="button"
             onClick={openCloseMonthModal}
-            className="inline-flex items-center gap-2 px-4 py-2.5 rounded-2xl bg-gradient-to-r from-emerald-500 to-teal-500 hover:from-emerald-400 hover:to-teal-400 text-zinc-950 font-bold text-xs shadow-lg shadow-emerald-500/20 transition"
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-2xl bg-gradient-to-r from-emerald-500 to-teal-500 text-zinc-950 font-bold text-xs shadow-lg shadow-emerald-500/20 transition"
           >
             <Lock className="w-3.5 h-3.5" />
-            Приключи месеца
+            Приключи
           </button>
         </div>
       </div>
 
-      {/* AI CASH FLOW COPILOT */}
-      <AiCashflowCopilot context={copilotContext} onExecuteActions={handleExecuteCopilotActions} />
-
-      {/* KPI ЛЕНТА */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-        <div className="rounded-3xl bg-white/[0.03] border border-white/[0.07] p-5">
-          <p className="text-xs text-zinc-400">Текуща наличност</p>
-          <p className="mt-1.5 text-2xl font-bold text-white tabular-nums">{fmtEur(totalCurrentBalance)}</p>
-          <p className="mt-1 text-[11px] text-zinc-500">
-            {closures[0]
-              ? `Последно приключен: ${formatYearMonthBg(closures[0].year_month)}`
-              : 'Няма приключен месец'}
-          </p>
+      {/* ======================================================== */}
+      {/* МОБИЛЕН CASH FLOW LITE (iPhone: 0 хоризонтален скрол)    */}
+      {/* ======================================================== */}
+      <div className="md:hidden space-y-4">
+        {/* 2x2 KPI карти */}
+        <div className="grid grid-cols-2 gap-2.5">
+          <div className="rounded-2xl bg-white/[0.03] border border-white/[0.07] p-3.5">
+            <p className="text-[11px] text-zinc-400">Наличност</p>
+            <p className="mt-1 text-lg font-bold text-white tabular-nums">{fmtEur(totalCurrentBalance)}</p>
+          </div>
+          <div className="rounded-2xl bg-white/[0.03] border border-white/[0.07] p-3.5">
+            <p className="text-[11px] text-zinc-400">След {horizon} мес.</p>
+            <p
+              className={`mt-1 text-lg font-bold tabular-nums ${
+                endPoint && endPoint.closing >= totalCurrentBalance ? 'text-emerald-400' : 'text-amber-400'
+              }`}
+            >
+              {endPoint ? fmtEur(endPoint.closing) : '—'}
+            </p>
+          </div>
+          <div
+            className={`rounded-2xl border p-3.5 ${
+              minPoint && minPoint.closing < 0
+                ? 'bg-rose-500/10 border-rose-500/30'
+                : 'bg-white/[0.03] border-white/[0.07]'
+            }`}
+          >
+            <p className="text-[11px] text-zinc-400">Минимум ({minPoint?.label})</p>
+            <p
+              className={`mt-1 text-lg font-bold tabular-nums ${
+                minPoint && minPoint.closing < 0 ? 'text-rose-400' : 'text-white'
+              }`}
+            >
+              {minPoint ? fmtEur(minPoint.closing) : '—'}
+            </p>
+          </div>
+          <div className="rounded-2xl bg-white/[0.03] border border-white/[0.07] p-3.5">
+            <p className="text-[11px] text-zinc-400">Базови / мес.</p>
+            <p className="mt-1 text-lg font-bold text-sky-400 tabular-nums">
+              {fmtEur(effectiveVariableMonthly)}
+            </p>
+          </div>
         </div>
 
-        <div className="rounded-3xl bg-white/[0.03] border border-white/[0.07] p-5">
+        {/* Предстоящи действия този месец */}
+        <div className="rounded-3xl bg-white/[0.03] border border-white/[0.07] p-4 space-y-3">
           <div className="flex items-center justify-between">
-            <p className="text-xs text-zinc-400">Променливи / мес.</p>
-            <span className="text-[10px] px-2 py-0.5 rounded-full bg-white/[0.06] text-zinc-300">
-              {variableOverride != null
-                ? 'Ръчна'
-                : variableStats.limitsBase > 0
-                ? 'От лимити'
-                : 'Авто (3м)'}
+            <h2 className="text-sm font-bold text-white">Предстои този месец</h2>
+            <span className="text-[11px] text-zinc-400">
+              {pendingMobileOccurrences.length + pendingMobilePlans.length} бр.
             </span>
           </div>
-          <p className="mt-1.5 text-2xl font-bold text-sky-400 tabular-nums">
-            {fmtEur(effectiveVariableMonthly)}
-          </p>
-          <p className="mt-1 text-[11px] text-zinc-500">
-            Този мес. похарчени: {fmtEur(variableStats.currentMonthSpent)}
-          </p>
+
+          {pendingMobileOccurrences.length === 0 && pendingMobilePlans.length === 0 ? (
+            <p className="text-xs text-emerald-400 flex items-center gap-1.5 py-1">
+              <CheckCircle2 className="w-4 h-4" /> Всички падежи и събития за месеца са отчетени!
+            </p>
+          ) : (
+            <div className="divide-y divide-white/[0.06]">
+              {pendingMobileOccurrences.map((occ) => {
+                const rule = ruleById.get(occ.recurring_rule_id);
+                if (!rule) return null;
+                return (
+                  <div key={occ.id} className="py-2.5 space-y-2">
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <p className="text-sm font-semibold text-white truncate">{rule.name}</p>
+                        <div className="flex items-center gap-1.5 mt-1 flex-wrap">
+                          <span className="text-[10px] text-zinc-400">
+                            {occ.due_date.slice(8, 10)}.{occ.due_date.slice(5, 7)}
+                          </span>
+                          {renderCatBadge(rule.category_id)}
+                        </div>
+                      </div>
+                      <span
+                        className={`text-sm font-bold tabular-nums shrink-0 ${
+                          rule.type === 'income' ? 'text-emerald-400' : 'text-white'
+                        }`}
+                      >
+                        {rule.type === 'income' ? '+' : '-'}
+                        {fmtEur(Number(occ.expected_amount))}
+                      </span>
+                    </div>
+                    <div className="flex gap-2">
+                      <button
+                        type="button"
+                        onClick={() => handlePayOccurrence(occ)}
+                        className="flex-1 py-1.5 rounded-xl bg-emerald-500/20 text-emerald-300 text-xs font-semibold"
+                      >
+                        {rule.type === 'income' ? 'Запиши' : 'Плати'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleSkipOccurrence(occ)}
+                        className="px-3 py-1.5 rounded-xl bg-white/[0.06] text-zinc-300 text-xs"
+                      >
+                        Минало е
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+
+              {pendingMobilePlans.map((plan) => (
+                <div key={plan.id} className="py-2.5 space-y-2">
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <p className="text-sm font-semibold text-white truncate">{plan.title}</p>
+                      <div className="flex items-center gap-1.5 mt-1 flex-wrap">
+                        {renderCatBadge(plan.category_id)}
+                      </div>
+                    </div>
+                    <span
+                      className={`text-sm font-bold tabular-nums shrink-0 ${
+                        plan.type === 'income' ? 'text-emerald-400' : 'text-violet-300'
+                      }`}
+                    >
+                      {plan.type === 'income' ? '+' : '-'}
+                      {fmtEur(Number(plan.amount_eur))}
+                    </span>
+                  </div>
+                  <div className="flex gap-2">
+                    <button
+                      type="button"
+                      onClick={() => handlePayPlan(plan)}
+                      className="flex-1 py-1.5 rounded-xl bg-emerald-500/20 text-emerald-300 text-xs font-semibold"
+                    >
+                      Плати
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setMatchingPlan(plan)}
+                      className="flex-1 py-1.5 rounded-xl bg-violet-500/20 text-violet-200 text-xs font-semibold"
+                    >
+                      Свържи
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleTogglePlanStatus(plan)}
+                      className="px-2.5 py-1.5 rounded-xl bg-white/[0.06] text-zinc-300 text-xs"
+                    >
+                      Минало
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
         </div>
 
-        <div
-          className={`rounded-3xl border p-5 ${
-            minPoint && minPoint.closing < 0
-              ? 'bg-rose-500/[0.08] border-rose-500/30'
-              : 'bg-white/[0.03] border-white/[0.07]'
-          }`}
-        >
-          <div className="flex items-center justify-between">
-            <p className="text-xs text-zinc-400">Най-ниска точка ({horizon}м)</p>
-            {minPoint && minPoint.closing < 0 && <AlertTriangle className="w-4 h-4 text-rose-400" />}
+        {/* Месечна прогноза на компактни карти */}
+        <div className="rounded-3xl bg-white/[0.03] border border-white/[0.07] p-4 space-y-2.5">
+          <h2 className="text-sm font-bold text-white">Прогноза по месеци</h2>
+          <div className="divide-y divide-white/[0.06]">
+            {projection.map((row) => (
+              <div key={row.ym} className="py-2.5 space-y-1.5">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5">
+                    <span className="text-sm font-semibold text-white">{row.label}</span>
+                    {row.isCurrent && (
+                      <span className="text-[10px] px-1.5 py-0.5 rounded bg-sky-500/20 text-sky-300">
+                        Остатък
+                      </span>
+                    )}
+                  </div>
+                  <div className="text-right tabular-nums">
+                    <span
+                      className={`text-sm font-bold ${row.closing < 0 ? 'text-rose-400' : 'text-white'}`}
+                    >
+                      {fmtEur(row.closing)}
+                    </span>
+                    <span
+                      className={`ml-2 text-xs font-medium ${
+                        row.net >= 0 ? 'text-emerald-400' : 'text-rose-400'
+                      }`}
+                    >
+                      ({row.net >= 0 ? '+' : ''}
+                      {fmtEur(row.net)})
+                    </span>
+                  </div>
+                </div>
+
+                {(row.badges.length > 0 || row.finishingLoans.length > 0) && (
+                  <div className="flex flex-wrap gap-1">
+                    {row.finishingLoans.map((l) => (
+                      <span
+                        key={l}
+                        className="text-[10px] px-1.5 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300"
+                      >
+                        Прикл: {l}
+                      </span>
+                    ))}
+                    {row.badges.map((b, i) => (
+                      <span
+                        key={i}
+                        className="text-[10px] px-1.5 py-0.5 rounded-full bg-violet-500/20 text-violet-300"
+                      >
+                        {b}
+                      </span>
+                    ))}
+                  </div>
+                )}
+              </div>
+            ))}
           </div>
-          <p
-            className={`mt-1.5 text-2xl font-bold tabular-nums ${
-              minPoint && minPoint.closing < 0 ? 'text-rose-400' : 'text-white'
-            }`}
-          >
-            {minPoint ? fmtEur(minPoint.closing) : '—'}
-          </p>
-          <p className="mt-1 text-[11px] text-zinc-400">{minPoint ? `През ${minPoint.label}` : ''}</p>
         </div>
 
-        <div className="rounded-3xl bg-white/[0.03] border border-white/[0.07] p-5">
-          <p className="text-xs text-zinc-400">Прогноза след {horizon} мес.</p>
-          <p
-            className={`mt-1.5 text-2xl font-bold tabular-nums ${
-              endPoint && endPoint.closing >= totalCurrentBalance ? 'text-emerald-400' : 'text-amber-400'
-            }`}
-          >
-            {endPoint ? fmtEur(endPoint.closing) : '—'}
-          </p>
-          <p className="mt-1 text-[11px] text-zinc-400">{endPoint ? `Край на ${endPoint.label}` : ''}</p>
-        </div>
+        {/* Компактен План vs Реалност */}
+        <PlanVsReality
+          householdId={householdId}
+          currentYm={currentYm}
+          monthLabel={currentMonthLabel}
+          categories={categories}
+          budgets={budgets}
+          rules={rules}
+          occurrences={occurrences}
+          matchedPlanTxIds={matchedPlanTxIds}
+          histTxs={histTxs}
+          compactMobile
+          onUpdated={(msg) => {
+            notify(msg);
+            setReloadKey((k) => k + 1);
+          }}
+        />
+
+        <button
+          type="button"
+          onClick={() => setShowMobileFull((v) => !v)}
+          className="w-full py-2.5 rounded-2xl bg-white/[0.04] border border-white/[0.08] text-xs font-semibold text-zinc-300"
+        >
+          {showMobileFull ? 'Скрий пълния десктоп режим ▲' : 'Отвори пълен режим (AI, Правила, Цели) ▼'}
+        </button>
       </div>
 
-      {/* ГРАФИКА И ТАБЛИЦА */}
-      <div className="rounded-3xl bg-white/[0.03] border border-white/[0.07] p-6 space-y-5">
-        <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
-          <div>
-            <h2 className="text-base font-semibold text-white flex items-center gap-2">
-              <TrendingUp className="w-4 h-4 text-emerald-400" />
-              Крива на свободните средства (вкл. График + Проекти)
-            </h2>
-            <p className="text-xs text-zinc-400">
-              Активните проекти с чавка „Включи в Cash Flow“ и падежите влизат автоматично в точния месец
+      {/* ======================================================== */}
+      {/* ПЪЛЕН ДЕСКТОП ИЗГЛЕД (или на мобилно при showMobileFull) */}
+      {/* ======================================================== */}
+      <div className={`${showMobileFull ? 'block' : 'hidden md:block'} space-y-6`}>
+        <AiCashflowCopilot context={copilotContext} onExecuteActions={handleExecuteCopilotActions} />
+
+        {/* KPI ЛЕНТА */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+          <div className="rounded-3xl bg-white/[0.03] border border-white/[0.07] p-5">
+            <p className="text-xs text-zinc-400">Текуща наличност</p>
+            <p className="mt-1.5 text-2xl font-bold text-white tabular-nums">{fmtEur(totalCurrentBalance)}</p>
+            <p className="mt-1 text-[11px] text-zinc-500">
+              {closures[0]
+                ? `Последно приключен: ${formatYearMonthBg(closures[0].year_month)}`
+                : 'Няма приключен месец'}
             </p>
           </div>
 
-          <form onSubmit={handleSaveVariableBudget} className="flex items-center gap-2 flex-wrap">
-            <span className="text-xs text-zinc-400">Симулация променливи (€):</span>
-            <input
-              type="text"
-              inputMode="decimal"
-              placeholder={String(variableStats.limitsBase || variableStats.autoAvg)}
-              value={variableInput}
-              onChange={(e) => setVariableInput(e.target.value)}
-              className="w-24 rounded-xl bg-white/[0.05] border border-white/[0.1] px-2.5 py-1.5 text-xs text-white outline-none focus:border-emerald-400"
-            />
-            <button
-              type="submit"
-              className="px-3 py-1.5 rounded-xl bg-white/[0.08] hover:bg-white/[0.14] text-xs font-medium text-white transition"
-            >
-              Приложи
-            </button>
-            {variableOverride != null && (
-              <button
-                type="button"
-                onClick={async () => {
-                  await supabase.from('households').update({ monthly_variable_budget: null }).eq('id', householdId);
-                  setVariableOverride(null);
-                  setVariableInput('');
-                  notify('Върната е автоматичната база.');
-                }}
-                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-xs text-zinc-400 hover:text-white"
-              >
-                <RotateCcw className="w-3 h-3" /> Авто
-              </button>
-            )}
-          </form>
-        </div>
-
-        {loading ? (
-          <div className="h-60 rounded-2xl bg-white/[0.03] animate-pulse" />
-        ) : (
-          <div className="h-60">
-            <ResponsiveContainer width="100%" height="100%">
-              <AreaChart data={projection} margin={{ top: 10, right: 12, left: 0, bottom: 0 }}>
-                <defs>
-                  <linearGradient id="cashflowGrad" x1="0" y1="0" x2="0" y2="1">
-                    <stop offset="5%" stopColor="#10b981" stopOpacity={0.35} />
-                    <stop offset="95%" stopColor="#10b981" stopOpacity={0.0} />
-                  </linearGradient>
-                </defs>
-                <CartesianGrid strokeDasharray="3 3" stroke="rgba(255,255,255,0.05)" vertical={false} />
-                <XAxis dataKey="label" tick={{ fill: '#a1a1aa', fontSize: 12 }} axisLine={false} tickLine={false} />
-                <YAxis
-                  tick={{ fill: '#71717a', fontSize: 11 }}
-                  axisLine={false}
-                  tickLine={false}
-                  tickFormatter={(v) => `${v}€`}
-                  width={56}
-                />
-                <ReferenceLine y={0} stroke="#f43f5e" strokeDasharray="4 4" />
-                <Tooltip
-                  formatter={(v) => fmtEur(Number(v ?? 0))}
-                  contentStyle={{
-                    backgroundColor: '#12151f',
-                    border: '1px solid rgba(255,255,255,0.12)',
-                    borderRadius: 14,
-                  }}
-                />
-                <Area
-                  type="monotone"
-                  dataKey="closing"
-                  name="Крайно салдо"
-                  stroke="#34d399"
-                  strokeWidth={2.5}
-                  fill="url(#cashflowGrad)"
-                />
-              </AreaChart>
-            </ResponsiveContainer>
+          <div className="rounded-3xl bg-white/[0.03] border border-white/[0.07] p-5">
+            <div className="flex items-center justify-between">
+              <p className="text-xs text-zinc-400">Променливи / мес.</p>
+              <span className="text-[10px] px-2 py-0.5 rounded-full bg-white/[0.06] text-zinc-300">
+                {variableOverride != null
+                  ? 'Ръчна'
+                  : variableStats.limitsBase > 0
+                  ? 'От лимити'
+                  : 'Авто (3м)'}
+              </span>
+            </div>
+            <p className="mt-1.5 text-2xl font-bold text-sky-400 tabular-nums">
+              {fmtEur(effectiveVariableMonthly)}
+            </p>
+            <p className="mt-1 text-[11px] text-zinc-500">
+              Базови този мес.: {fmtEur(variableStats.currentMonthSpent)}
+            </p>
           </div>
-        )}
 
-        <div className="overflow-x-auto pt-2">
-          <table className="w-full text-left text-xs border-collapse">
-            <thead>
-              <tr className="border-b border-white/[0.08] text-zinc-400">
-                <th className="py-2.5 pr-3">Месец</th>
-                <th className="py-2.5 px-2 text-right">Начало</th>
-                <th className="py-2.5 px-2 text-right">Приходи</th>
-                <th className="py-2.5 px-2 text-right">График</th>
-                <th className="py-2.5 px-2 text-right">Проекти / Съб.</th>
-                <th className="py-2.5 px-2 text-right">Променливи</th>
-                <th className="py-2.5 px-2 text-right">Нето</th>
-                <th className="py-2.5 pl-2 text-right">Крайно салдо</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-white/[0.05]">
-              {projection.map((row) => (
-                <tr key={row.ym} className="hover:bg-white/[0.02]">
-                  <td className="py-3 pr-3">
-                    <div className="font-semibold text-zinc-100 flex items-center gap-1.5 flex-wrap">
-                      <span>{row.label}</span>
-                      {row.isCurrent && (
-                        <span className="text-[10px] px-1.5 py-0.5 rounded bg-sky-500/20 text-sky-300">
-                          Остатък
-                        </span>
-                      )}
-                    </div>
-                    {row.finishingLoans.length > 0 && (
-                      <div className="mt-1 flex flex-wrap gap-1">
-                        {row.finishingLoans.map((loan) => (
-                          <span
-                            key={loan}
-                            className="inline-flex items-center gap-1 text-[10px] px-1.5 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300"
-                          >
-                            <Sparkles className="w-2.5 h-2.5" /> Приключва: {loan}
-                          </span>
-                        ))}
-                      </div>
-                    )}
-                    {row.badges.length > 0 && (
-                      <div className="mt-1 flex flex-wrap gap-1">
-                        {row.badges.map((b, idx) => (
-                          <span
-                            key={idx}
-                            className="text-[10px] px-1.5 py-0.5 rounded-full bg-violet-500/20 text-violet-300"
-                          >
-                            {b}
-                          </span>
-                        ))}
-                      </div>
-                    )}
-                  </td>
-                  <td className="py-3 px-2 text-right tabular-nums text-zinc-400">{fmtEur(row.opening)}</td>
-                  <td className="py-3 px-2 text-right tabular-nums text-emerald-400">
-                    {row.income > 0 ? `+${fmtEur(row.income)}` : '—'}
-                  </td>
-                  <td className="py-3 px-2 text-right tabular-nums text-zinc-200">
-                    {row.fixedExpense > 0 ? `-${fmtEur(row.fixedExpense)}` : '—'}
-                  </td>
-                  <td className="py-3 px-2 text-right tabular-nums text-violet-300">
-                    {row.projectsAndPlans > 0 ? `-${fmtEur(row.projectsAndPlans)}` : '—'}
-                  </td>
-                  <td className="py-3 px-2 text-right tabular-nums text-zinc-300">
-                    -{fmtEur(row.variableExpense)}
-                  </td>
-                  <td
-                    className={`py-3 px-2 text-right tabular-nums font-medium ${
-                      row.net >= 0 ? 'text-emerald-400' : 'text-rose-400'
-                    }`}
-                  >
-                    {row.net >= 0 ? '+' : ''}
-                    {fmtEur(row.net)}
-                  </td>
-                  <td
-                    className={`py-3 pl-2 text-right tabular-nums font-bold ${
-                      row.closing < 0 ? 'text-rose-400' : 'text-white'
-                    }`}
-                  >
-                    {fmtEur(row.closing)}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      </div>
-
-      {/* 5 ТАБА */}
-      <div className="space-y-4">
-        <div className="flex items-center gap-2 flex-wrap">
-          {(
-            [
-              { id: 'plan', label: 'План vs. Реалност', icon: SlidersHorizontal },
-              {
-                id: 'schedule',
-                label: `График и Кредити (${currentMonthOccurrences.filter((o) => o.status === 'scheduled').length})`,
-                icon: Repeat,
-              },
-              {
-                id: 'projects',
-                label: `Проекти и Събития (${projectCashflowEntries.length + plans.length})`,
-                icon: FolderKanban,
-              },
-              { id: 'goals', label: `Цели (${goals.length})`, icon: Target },
-              { id: 'closures', label: `Приключени (${closures.length})`, icon: Archive },
-            ] as const
-          ).map(({ id, label, icon: Icon }) => (
-            <button
-              key={id}
-              type="button"
-              onClick={() => setActiveTab(id)}
-              className={`inline-flex items-center gap-2 px-4 py-2.5 rounded-2xl text-xs font-semibold border transition ${
-                activeTab === id
-                  ? 'bg-white text-zinc-950 border-white'
-                  : 'bg-white/[0.03] border-white/[0.07] text-zinc-400 hover:text-white'
+          <div
+            className={`rounded-3xl border p-5 ${
+              minPoint && minPoint.closing < 0
+                ? 'bg-rose-500/[0.08] border-rose-500/30'
+                : 'bg-white/[0.03] border-white/[0.07]'
+            }`}
+          >
+            <div className="flex items-center justify-between">
+              <p className="text-xs text-zinc-400">Най-ниска точка ({horizon}м)</p>
+              {minPoint && minPoint.closing < 0 && <AlertTriangle className="w-4 h-4 text-rose-400" />}
+            </div>
+            <p
+              className={`mt-1.5 text-2xl font-bold tabular-nums ${
+                minPoint && minPoint.closing < 0 ? 'text-rose-400' : 'text-white'
               }`}
             >
-              <Icon className="w-3.5 h-3.5" />
-              {label}
-            </button>
-          ))}
+              {minPoint ? fmtEur(minPoint.closing) : '—'}
+            </p>
+            <p className="mt-1 text-[11px] text-zinc-400">{minPoint ? `През ${minPoint.label}` : ''}</p>
+          </div>
+
+          <div className="rounded-3xl bg-white/[0.03] border border-white/[0.07] p-5">
+            <p className="text-xs text-zinc-400">Прогноза след {horizon} мес.</p>
+            <p
+              className={`mt-1.5 text-2xl font-bold tabular-nums ${
+                endPoint && endPoint.closing >= totalCurrentBalance ? 'text-emerald-400' : 'text-amber-400'
+              }`}
+            >
+              {endPoint ? fmtEur(endPoint.closing) : '—'}
+            </p>
+            <p className="mt-1 text-[11px] text-zinc-400">{endPoint ? `Край на ${endPoint.label}` : ''}</p>
+          </div>
         </div>
 
-        {activeTab === 'plan' && (
-          <PlanVsReality
-            householdId={householdId}
-            currentYm={currentYm}
-            monthLabel={currentMonthLabel}
-            categories={categories}
-            budgets={budgets}
-            rules={rules}
-            histTxs={histTxs}
-            onUpdated={(msg) => {
-              notify(msg);
-              setReloadKey((k) => k + 1);
-            }}
-          />
-        )}
-
-        {activeTab === 'schedule' && (
-          <div className="space-y-5">
-            <div className="rounded-3xl bg-white/[0.03] border border-white/[0.07] p-6 space-y-4">
-              <div>
-                <h2 className="text-base font-semibold text-white">
-                  График на падежите за <span className="capitalize text-emerald-400">{currentMonthLabel}</span>
-                </h2>
-                <p className="text-xs text-zinc-400">
-                  Натисни <strong>„Минало е“</strong>, ако парите вече са в салдото (напр. получена заплата), или <strong>„Плати“</strong> за нов запис
-                </p>
-              </div>
-
-              {currentMonthOccurrences.length === 0 ? (
-                <p className="text-xs text-zinc-500 py-4">
-                  Няма генерирани падежи за този месец. Добави правило отдолу.
-                </p>
-              ) : (
-                <div className="divide-y divide-white/[0.05]">
-                  {currentMonthOccurrences.map((occ) => {
-                    const rule = ruleById.get(occ.recurring_rule_id);
-                    if (!rule) return null;
-                    const isPaid = occ.status === 'paid';
-                    const isSkipped = occ.status === 'skipped';
-
-                    return (
-                      <div
-                        key={occ.id}
-                        className={`py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
-                          isPaid || isSkipped ? 'opacity-60' : ''
-                        }`}
-                      >
-                        <div className="flex items-center gap-3">
-                          <span className="px-2.5 py-1 rounded-xl bg-white/[0.06] text-xs font-bold text-white tabular-nums">
-                            {occ.due_date.slice(8, 10)}.{occ.due_date.slice(5, 7)}
-                          </span>
-                          <div>
-                            <div className="flex items-center gap-2">
-                              <span className="text-sm font-semibold text-white">{rule.name}</span>
-                              {isPaid && (
-                                <span className="inline-flex items-center gap-1 text-[10px] px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300">
-                                  <CheckCircle2 className="w-3 h-3" /> Отчетено
-                                </span>
-                              )}
-                              {isSkipped && (
-                                <span className="text-[10px] px-2 py-0.5 rounded-full bg-zinc-700 text-zinc-300">
-                                  Вече е минало
-                                </span>
-                              )}
-                            </div>
-                            <p className="text-[11px] text-zinc-400">
-                              {rule.total_installments
-                                ? `Вноска ${rule.paid_installments}/${rule.total_installments}`
-                                : rule.end_date
-                                ? `Срок до ${rule.end_date}`
-                                : 'Безсрочно правило'}
-                            </p>
-                          </div>
-                        </div>
-
-                        <div className="flex items-center gap-2 self-end sm:self-auto">
-                          <span
-                            className={`text-sm font-bold tabular-nums mr-1 ${
-                              rule.type === 'income' ? 'text-emerald-400' : 'text-white'
-                            }`}
-                          >
-                            {rule.type === 'income' ? '+' : '-'}
-                            {fmtEur(Number(occ.expected_amount))}
-                          </span>
-
-                          {occ.status === 'scheduled' && (
-                            <button
-                              type="button"
-                              onClick={() => handlePayOccurrence(occ)}
-                              className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/30 text-emerald-300 text-xs font-semibold"
-                            >
-                              <Play className="w-3 h-3" /> {rule.type === 'income' ? 'Запиши' : 'Плати'}
-                            </button>
-                          )}
-                          {occ.status !== 'paid' && (
-                            <button
-                              type="button"
-                              onClick={() => handleSkipOccurrence(occ)}
-                              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-white/[0.06] hover:bg-white/[0.12] text-xs text-zinc-200"
-                              title="Отбележи като минало без да добавяш нова транзакция"
-                            >
-                              <SkipForward className="w-3 h-3" /> {isSkipped ? 'Върни' : 'Минало е'}
-                            </button>
-                          )}
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
+        {/* ГРАФИКА И ТАБЛИЦА */}
+        <div className="rounded-3xl bg-white/[0.03] border border-white/[0.07] p-6 space-y-5">
+          <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
+            <div>
+              <h2 className="text-base font-semibold text-white flex items-center gap-2">
+                <TrendingUp className="w-4 h-4 text-emerald-400" />
+                Крива на свободните средства (вкл. График + Проекти + Сезонност)
+              </h2>
+              <p className="text-xs text-zinc-400">
+                Мачнатите/платените събития автоматично се изключват от остатъка без двойно броене
+              </p>
             </div>
 
-            <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
-              <div className="lg:col-span-7 space-y-3">
-                {rules.map((r) => {
-                  const hasCounter = r.total_installments != null && r.total_installments > 0;
-                  const pct = hasCounter
-                    ? Math.min(100, Math.round((r.paid_installments / r.total_installments!) * 100))
-                    : 0;
-                  const remaining = hasCounter ? Math.max(0, r.total_installments! - r.paid_installments) : null;
+            <form onSubmit={handleSaveVariableBudget} className="flex items-center gap-2 flex-wrap">
+              <span className="text-xs text-zinc-400">Симулация променливи (€):</span>
+              <input
+                type="text"
+                inputMode="decimal"
+                placeholder={String(variableStats.limitsBase || variableStats.autoAvg)}
+                value={variableInput}
+                onChange={(e) => setVariableInput(e.target.value)}
+                className="w-24 rounded-xl bg-white/[0.05] border border-white/[0.1] px-2.5 py-1.5 text-xs text-white outline-none focus:border-emerald-400"
+              />
+              <button
+                type="submit"
+                className="px-3 py-1.5 rounded-xl bg-white/[0.08] hover:bg-white/[0.14] text-xs font-medium text-white transition"
+              >
+                Приложи
+              </button>
+              {variableOverride != null && (
+                <button
+                  type="button"
+                  onClick={async () => {
+                    await supabase.from('households').update({ monthly_variable_budget: null }).eq('id', householdId);
+                    setVariableOverride(null);
+                    setVariableInput('');
+                    notify('Върната е автоматичната база (от лимитите по категории).');
+                  }}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-xs text-zinc-400 hover:text-white"
+                  title="Използвай лимитите от План vs. Реалност (вкл. сезонни корекции)"
+                >
+                  <RotateCcw className="w-3 h-3" /> От лимити
+                </button>
+              )}
+            </form>
+          </div>
 
-                  return (
-                    <div
-                      key={r.id}
-                      className={`rounded-3xl border p-5 space-y-3 ${
-                        r.is_active
-                          ? 'bg-white/[0.03] border-white/[0.08]'
-                          : 'bg-white/[0.015] border-white/[0.04] opacity-60'
-                      }`}
-                    >
-                      <div className="flex items-start justify-between gap-3">
-                        <div>
-                          <div className="flex items-center gap-2 flex-wrap">
-                            <span
-                              className={`text-[10px] font-bold uppercase px-2 py-0.5 rounded-full ${
-                                r.type === 'income'
-                                  ? 'bg-emerald-500/20 text-emerald-300'
-                                  : 'bg-rose-500/20 text-rose-300'
-                              }`}
-                            >
-                              {r.type === 'income' ? 'Приход' : 'Разход'}
-                            </span>
-                            <h3 className="font-semibold text-white">{r.name}</h3>
-                          </div>
-                          <p className="text-xs text-zinc-400 mt-1">
-                            Падеж: {r.day_of_month}-то число
-                            {r.end_date ? ` • Срок до: ${r.end_date}` : ''}
-                          </p>
-                        </div>
-                        <span
-                          className={`text-lg font-bold tabular-nums ${
-                            r.type === 'income' ? 'text-emerald-400' : 'text-white'
-                          }`}
-                        >
-                          {r.type === 'income' ? '+' : '-'}
-                          {fmtEur(Number(r.amount_eur))}
-                        </span>
+          {loading ? (
+            <div className="h-60 rounded-2xl bg-white/[0.03] animate-pulse" />
+          ) : (
+            <div className="h-60">
+              <ResponsiveContainer width="100%" height="100%">
+                <AreaChart data={projection} margin={{ top: 10, right: 12, left: 0, bottom: 0 }}>
+                  <defs>
+                    <linearGradient id="cashflowGrad" x1="0" y1="0" x2="0" y2="1">
+                      <stop offset="5%" stopColor="#10b981" stopOpacity={0.35} />
+                      <stop offset="95%" stopColor="#10b981" stopOpacity={0.0} />
+                    </linearGradient>
+                  </defs>
+                  <CartesianGrid strokeDasharray="3 3" stroke="rgba(255,255,255,0.05)" vertical={false} />
+                  <XAxis dataKey="label" tick={{ fill: '#a1a1aa', fontSize: 12 }} axisLine={false} tickLine={false} />
+                  <YAxis
+                    tick={{ fill: '#71717a', fontSize: 11 }}
+                    axisLine={false}
+                    tickLine={false}
+                    tickFormatter={(v) => `${v}€`}
+                    width={56}
+                  />
+                  <ReferenceLine y={0} stroke="#f43f5e" strokeDasharray="4 4" />
+                  <Tooltip
+                    formatter={(v) => fmtEur(Number(v ?? 0))}
+                    contentStyle={{
+                      backgroundColor: '#12151f',
+                      border: '1px solid rgba(255,255,255,0.12)',
+                      borderRadius: 14,
+                    }}
+                  />
+                  <Area
+                    type="monotone"
+                    dataKey="closing"
+                    name="Крайно салдо"
+                    stroke="#34d399"
+                    strokeWidth={2.5}
+                    fill="url(#cashflowGrad)"
+                  />
+                </AreaChart>
+              </ResponsiveContainer>
+            </div>
+          )}
+
+          <div className="overflow-x-auto pt-2">
+            <table className="w-full text-left text-xs border-collapse">
+              <thead>
+                <tr className="border-b border-white/[0.08] text-zinc-400">
+                  <th className="py-2.5 pr-3">Месец</th>
+                  <th className="py-2.5 px-2 text-right">Начало</th>
+                  <th className="py-2.5 px-2 text-right">Приходи</th>
+                  <th className="py-2.5 px-2 text-right">График</th>
+                  <th className="py-2.5 px-2 text-right">Проекти / Съб.</th>
+                  <th className="py-2.5 px-2 text-right">Променливи</th>
+                  <th className="py-2.5 px-2 text-right">Нето</th>
+                  <th className="py-2.5 pl-2 text-right">Крайно салдо</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-white/[0.05]">
+                {projection.map((row) => (
+                  <tr key={row.ym} className="hover:bg-white/[0.02]">
+                    <td className="py-3 pr-3">
+                      <div className="font-semibold text-zinc-100 flex items-center gap-1.5 flex-wrap">
+                        <span>{row.label}</span>
+                        {row.isCurrent && (
+                          <span className="text-[10px] px-1.5 py-0.5 rounded bg-sky-500/20 text-sky-300">
+                            Остатък
+                          </span>
+                        )}
                       </div>
-
-                      {hasCounter && (
-                        <div className="space-y-1">
-                          <div className="flex justify-between text-xs">
-                            <span className="text-zinc-300">
-                              Вноска {r.paid_installments} / {r.total_installments}
+                      {row.finishingLoans.length > 0 && (
+                        <div className="mt-1 flex flex-wrap gap-1">
+                          {row.finishingLoans.map((loan) => (
+                            <span
+                              key={loan}
+                              className="inline-flex items-center gap-1 text-[10px] px-1.5 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300"
+                            >
+                              <Sparkles className="w-2.5 h-2.5" /> Приключва: {loan}
                             </span>
-                            <span className="text-zinc-400">
-                              Остават {remaining} ({fmtEur(remaining! * Number(r.amount_eur))})
-                            </span>
-                          </div>
-                          <div className="h-1.5 w-full rounded-full bg-white/[0.06] overflow-hidden">
-                            <div
-                              className="h-full rounded-full bg-gradient-to-r from-amber-400 to-emerald-400"
-                              style={{ width: `${pct}%` }}
-                            />
-                          </div>
+                          ))}
                         </div>
                       )}
-
-                      <div className="flex items-center justify-between pt-2 border-t border-white/[0.06]">
-                        <button
-                          type="button"
-                          onClick={() => handleToggleRule(r)}
-                          className="px-2.5 py-1 rounded-xl bg-white/[0.04] hover:bg-white/[0.08] text-xs text-zinc-400 hover:text-white"
-                        >
-                          {r.is_active ? 'Пауза' : 'Активирай'}
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => handleDeleteRule(r.id)}
-                          className="p-1.5 rounded-lg text-zinc-500 hover:text-rose-400 hover:bg-rose-500/10"
-                        >
-                          <Trash2 className="w-4 h-4" />
-                        </button>
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-
-              <form
-                onSubmit={handleAddRule}
-                className="lg:col-span-5 rounded-3xl bg-white/[0.03] border border-white/[0.07] p-6 space-y-4"
-              >
-                <div className="flex items-center gap-2">
-                  <Plus className="w-5 h-5 text-emerald-400" />
-                  <h3 className="text-base font-semibold text-white">Ново правило / Кредит</h3>
-                </div>
-
-                <div className="grid grid-cols-2 bg-white/[0.04] p-1 rounded-2xl">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setRType('expense');
-                      setRCategoryId('');
-                    }}
-                    className={`py-2 rounded-xl text-xs font-semibold ${
-                      rType === 'expense' ? 'bg-rose-500 text-white' : 'text-zinc-400'
-                    }`}
-                  >
-                    Разход / Кредит
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setRType('income');
-                      setRCategoryId('');
-                    }}
-                    className={`py-2 rounded-xl text-xs font-semibold ${
-                      rType === 'income' ? 'bg-emerald-500 text-zinc-950' : 'text-zinc-400'
-                    }`}
-                  >
-                    Редовен приход
-                  </button>
-                </div>
-
-                <input
-                  type="text"
-                  required
-                  placeholder="Име (напр. Ипотека, Заплата, Кредит iPhone)"
-                  value={rName}
-                  onChange={(e) => setRName(e.target.value)}
-                  className="w-full rounded-2xl bg-white/[0.04] border border-white/[0.08] px-3.5 py-2.5 text-sm text-white outline-none"
-                />
-
-                <div className="grid grid-cols-3 gap-2.5">
-                  <div>
-                    <label className="text-[11px] text-zinc-400 block mb-1">Сума (€)</label>
-                    <input
-                      type="text"
-                      inputMode="decimal"
-                      required
-                      placeholder="262.02"
-                      value={rAmount}
-                      onChange={(e) => setRAmount(e.target.value)}
-                      className="w-full rounded-xl bg-white/[0.04] border border-white/[0.08] px-3 py-2 text-xs text-white"
-                    />
-                  </div>
-                  <div>
-                    <label className="text-[11px] text-zinc-400 block mb-1">Падеж (ден)</label>
-                    <input
-                      type="number"
-                      min={1}
-                      max={31}
-                      value={rDay}
-                      onChange={(e) => {
-                        setRDay(e.target.value);
-                        const num = parseInt(e.target.value, 10);
-                        if (today && !isNaN(num)) setRAlreadyPassed(num < today.getDate());
-                      }}
-                      className="w-full rounded-xl bg-white/[0.04] border border-white/[0.08] px-3 py-2 text-xs text-white"
-                    />
-                  </div>
-                  <div>
-                    <label className="text-[11px] text-zinc-400 block mb-1">Срок до</label>
-                    <input
-                      type="date"
-                      value={rEndDate}
-                      onChange={(e) => setREndDate(e.target.value)}
-                      className="w-full rounded-xl bg-white/[0.04] border border-white/[0.08] px-2 py-2 text-[11px] text-white"
-                    />
-                  </div>
-                </div>
-
-                {/* НОВО: Избор дали вече е минало или предстои за текущия месец */}
-                <label className="flex items-start gap-2.5 rounded-2xl bg-amber-500/[0.08] border border-amber-500/20 p-3 text-xs text-amber-100 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={rAlreadyPassed}
-                    onChange={(e) => setRAlreadyPassed(e.target.checked)}
-                    className="accent-amber-400 w-4 h-4 mt-0.5 shrink-0"
-                  />
-                  <span>
-                    <strong>Вече е минало за {formatYearMonthBg(currentYm)}</strong> (не го добавяй повторно в остатъка за този месец — започни прогнозата от следващия)
-                  </span>
-                </label>
-
-                <div className="grid grid-cols-2 gap-3">
-                  <select
-                    value={rCategoryId}
-                    onChange={(e) => setRCategoryId(e.target.value)}
-                    className="rounded-2xl bg-[#12151f] border border-white/[0.08] px-3 py-2.5 text-xs text-white"
-                  >
-                    <option value="">Категория...</option>
-                    {categories
-                      .filter((c) => c.type === rType)
-                      .map((c) => (
-                        <option key={c.id} value={c.id}>
-                          {catLabel(c)}
-                        </option>
-                      ))}
-                  </select>
-                  <select
-                    value={rAccountId}
-                    onChange={(e) => setRAccountId(e.target.value)}
-                    className="rounded-2xl bg-[#12151f] border border-white/[0.08] px-3 py-2.5 text-xs text-white"
-                  >
-                    {accounts.map((a) => (
-                      <option key={a.id} value={a.id}>
-                        {a.name}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-
-                {rType === 'expense' && (
-                  <div className="rounded-2xl bg-white/[0.02] border border-white/[0.06] p-3.5 space-y-3">
-                    <label className="flex items-center justify-between text-xs text-zinc-200 cursor-pointer">
-                      <span>Брояч на вноски (напр. 11/18)</span>
-                      <input
-                        type="checkbox"
-                        checked={rHasInstallments}
-                        onChange={(e) => setRHasInstallments(e.target.checked)}
-                        className="accent-emerald-400 w-4 h-4"
-                      />
-                    </label>
-                    {rHasInstallments && (
-                      <div className="grid grid-cols-2 gap-3">
-                        <input
-                          type="number"
-                          min={0}
-                          placeholder="Платени"
-                          value={rPaidInst}
-                          onChange={(e) => setRPaidInst(e.target.value)}
-                          className="rounded-xl bg-white/[0.05] border border-white/[0.08] px-3 py-2 text-xs text-white"
-                        />
-                        <input
-                          type="number"
-                          min={1}
-                          required={rHasInstallments}
-                          placeholder="Общо вноски"
-                          value={rTotalInst}
-                          onChange={(e) => setRTotalInst(e.target.value)}
-                          className="rounded-xl bg-white/[0.05] border border-white/[0.08] px-3 py-2 text-xs text-white"
-                        />
-                      </div>
-                    )}
-                  </div>
-                )}
-
-                <button
-                  type="submit"
-                  className="w-full py-3 rounded-2xl bg-emerald-500 hover:bg-emerald-400 text-zinc-950 font-bold text-sm transition"
-                >
-                  Добави в графика
-                </button>
-              </form>
-            </div>
+                      {row.badges.length > 0 && (
+                        <div className="mt-1 flex flex-wrap gap-1">
+                          {row.badges.map((b, idx) => (
+                            <span
+                              key={idx}
+                              className="text-[10px] px-1.5 py-0.5 rounded-full bg-violet-500/20 text-violet-300"
+                            >
+                              {b}
+                            </span>
+                          ))}
+                        </div>
+                      )}
+                    </td>
+                    <td className="py-3 px-2 text-right tabular-nums text-zinc-400">{fmtEur(row.opening)}</td>
+                    <td className="py-3 px-2 text-right tabular-nums text-emerald-400">
+                      {row.income > 0 ? `+${fmtEur(row.income)}` : '—'}
+                    </td>
+                    <td className="py-3 px-2 text-right tabular-nums text-zinc-200">
+                      {row.fixedExpense > 0 ? `-${fmtEur(row.fixedExpense)}` : '—'}
+                    </td>
+                    <td className="py-3 px-2 text-right tabular-nums text-violet-300">
+                      {row.projectsAndPlans > 0 ? `-${fmtEur(row.projectsAndPlans)}` : '—'}
+                    </td>
+                    <td className="py-3 px-2 text-right tabular-nums text-zinc-300">
+                      -{fmtEur(row.variableExpense)}
+                    </td>
+                    <td
+                      className={`py-3 px-2 text-right tabular-nums font-medium ${
+                        row.net >= 0 ? 'text-emerald-400' : 'text-rose-400'
+                      }`}
+                    >
+                      {row.net >= 0 ? '+' : ''}
+                      {fmtEur(row.net)}
+                    </td>
+                    <td
+                      className={`py-3 pl-2 text-right tabular-nums font-bold ${
+                        row.closing < 0 ? 'text-rose-400' : 'text-white'
+                      }`}
+                    >
+                      {fmtEur(row.closing)}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
           </div>
-        )}
+        </div>
 
-        {activeTab === 'projects' && (
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
-            <div className="lg:col-span-7 space-y-4">
-              <div className="rounded-3xl bg-white/[0.03] border border-white/[0.07] p-6 space-y-3">
-                <div className="flex items-center justify-between">
-                  <h3 className="text-base font-semibold text-white flex items-center gap-2">
-                    <FolderKanban className="w-4 h-4 text-violet-400" />
-                    Проекти с падеж в Cash Flow
-                  </h3>
-                  <span className="text-xs text-zinc-500">{projects.length} активни</span>
+        {/* 5 ТАБА */}
+        <div className="space-y-4">
+          <div className="flex items-center gap-2 flex-wrap">
+            {(
+              [
+                { id: 'plan', label: 'План vs. Реалност', icon: SlidersHorizontal },
+                {
+                  id: 'schedule',
+                  label: `График и Кредити (${pendingMobileOccurrences.length})`,
+                  icon: Repeat,
+                },
+                {
+                  id: 'projects',
+                  label: `Проекти и Събития (${projectCashflowEntries.length + plans.filter((p) => !p.status || p.status === 'planned').length})`,
+                  icon: FolderKanban,
+                },
+                { id: 'goals', label: `Цели (${goals.length})`, icon: Target },
+                { id: 'closures', label: `Приключени (${closures.length})`, icon: Archive },
+              ] as const
+            ).map(({ id, label, icon: Icon }) => (
+              <button
+                key={id}
+                type="button"
+                onClick={() => setActiveTab(id)}
+                className={`inline-flex items-center gap-2 px-4 py-2.5 rounded-2xl text-xs font-semibold border transition ${
+                  activeTab === id
+                    ? 'bg-white text-zinc-950 border-white'
+                    : 'bg-white/[0.03] border-white/[0.07] text-zinc-400 hover:text-white'
+                }`}
+              >
+                <Icon className="w-3.5 h-3.5" />
+                {label}
+              </button>
+            ))}
+          </div>
+
+          {activeTab === 'plan' && (
+            <PlanVsReality
+              householdId={householdId}
+              currentYm={currentYm}
+              monthLabel={currentMonthLabel}
+              categories={categories}
+              budgets={budgets}
+              rules={rules}
+              occurrences={occurrences}
+              matchedPlanTxIds={matchedPlanTxIds}
+              histTxs={histTxs}
+              onUpdated={(msg) => {
+                notify(msg);
+                setReloadKey((k) => k + 1);
+              }}
+            />
+          )}
+
+          {activeTab === 'schedule' && (
+            <div className="space-y-5">
+              {/* Падежи за текущия месец + ВИДИМА КАТЕГОРИЯ */}
+              <div className="rounded-3xl bg-white/[0.03] border border-white/[0.07] p-6 space-y-4">
+                <div>
+                  <h2 className="text-base font-semibold text-white">
+                    График на падежите за <span className="capitalize text-emerald-400">{currentMonthLabel}</span>
+                  </h2>
+                  <p className="text-xs text-zinc-400">
+                    Всеки падеж показва точната категория, в която ще се запише
+                  </p>
                 </div>
 
-                {projects.length === 0 ? (
-                  <p className="text-xs text-zinc-500 py-3">
-                    Създай проект от меню „Проекти“, за да го включиш тук с падеж.
+                {currentMonthOccurrences.length === 0 ? (
+                  <p className="text-xs text-zinc-500 py-4">
+                    Няма генерирани падежи за този месец. Добави правило отдолу.
                   </p>
                 ) : (
                   <div className="divide-y divide-white/[0.05]">
-                    {projects.map((proj) => {
-                      const spent = projectSpentMap[proj.id] ?? 0;
-                      const budget = proj.budget_eur != null ? Number(proj.budget_eur) : 0;
-                      const rem = Math.max(0, budget - spent);
-                      const itemizedCount = projectItems.filter(
-                        (it) => it.tag_id === proj.id && it.include_in_cashflow !== false && it.planned_month
-                      ).length;
+                    {currentMonthOccurrences.map((occ) => {
+                      const rule = ruleById.get(occ.recurring_rule_id);
+                      if (!rule) return null;
+                      const isPaid = occ.status === 'paid';
+                      const isSkipped = occ.status === 'skipped';
 
                       return (
-                        <div key={proj.id} className="py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                          <label className="flex items-center gap-3 cursor-pointer">
-                            <input
-                              type="checkbox"
-                              checked={Boolean(proj.include_in_cashflow)}
-                              onChange={(e) =>
-                                handleToggleProjectInCf(proj, e.target.checked, proj.cashflow_month ?? pMonth)
-                              }
-                              className="accent-emerald-400 w-4 h-4 shrink-0"
-                            />
-                            <div>
-                              <p className="text-sm font-semibold text-white">#{proj.name}</p>
-                              <p className="text-[11px] text-zinc-400">
-                                {itemizedCount > 0
-                                  ? `${itemizedCount} разписани пера по месеци`
-                                  : `Остатък за прогноза: ${fmtEur(rem)} (от ${fmtEur(budget)})`}
+                        <div
+                          key={occ.id}
+                          className={`py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
+                            isPaid || isSkipped ? 'opacity-60' : ''
+                          }`}
+                        >
+                          <div className="flex items-center gap-3 min-w-0">
+                            <span className="px-2.5 py-1 rounded-xl bg-white/[0.06] text-xs font-bold text-white tabular-nums shrink-0">
+                              {occ.due_date.slice(8, 10)}.{occ.due_date.slice(5, 7)}
+                            </span>
+                            <div className="min-w-0">
+                              <div className="flex items-center gap-2 flex-wrap">
+                                <span className="text-sm font-semibold text-white">{rule.name}</span>
+                                {renderCatBadge(rule.category_id)}
+                                {isPaid && (
+                                  <span className="inline-flex items-center gap-1 text-[10px] px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300">
+                                    <CheckCircle2 className="w-3 h-3" /> Отчетено
+                                  </span>
+                                )}
+                                {isSkipped && (
+                                  <span className="text-[10px] px-2 py-0.5 rounded-full bg-zinc-700 text-zinc-300">
+                                    Вече е минало
+                                  </span>
+                                )}
+                              </div>
+                              <p className="text-[11px] text-zinc-400 mt-0.5">
+                                {rule.total_installments
+                                  ? `Вноска ${rule.paid_installments}/${rule.total_installments}`
+                                  : rule.end_date
+                                  ? `Срок до ${rule.end_date}`
+                                  : 'Безсрочно правило'}
+                                {rule.account_id && accById.get(rule.account_id)
+                                  ? ` • ${accById.get(rule.account_id)?.name}`
+                                  : ''}
                               </p>
                             </div>
-                          </label>
+                          </div>
 
-                          {proj.include_in_cashflow && itemizedCount === 0 && (
-                            <input
-                              type="month"
-                              value={proj.cashflow_month ?? pMonth}
-                              onChange={(e) => handleToggleProjectInCf(proj, true, e.target.value)}
-                              className="rounded-xl bg-[#12151f] border border-emerald-400/40 px-2.5 py-1.5 text-xs text-white self-end sm:self-auto"
-                            />
-                          )}
+                          <div className="flex items-center gap-2 self-end sm:self-auto shrink-0">
+                            <span
+                              className={`text-sm font-bold tabular-nums mr-1 ${
+                                rule.type === 'income' ? 'text-emerald-400' : 'text-white'
+                              }`}
+                            >
+                              {rule.type === 'income' ? '+' : '-'}
+                              {fmtEur(Number(occ.expected_amount))}
+                            </span>
+
+                            {occ.status === 'scheduled' && (
+                              <button
+                                type="button"
+                                onClick={() => handlePayOccurrence(occ)}
+                                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/30 text-emerald-300 text-xs font-semibold"
+                              >
+                                <Play className="w-3 h-3" /> {rule.type === 'income' ? 'Запиши' : 'Плати'}
+                              </button>
+                            )}
+                            {occ.status !== 'paid' && (
+                              <button
+                                type="button"
+                                onClick={() => handleSkipOccurrence(occ)}
+                                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-white/[0.06] hover:bg-white/[0.12] text-xs text-zinc-200"
+                              >
+                                <SkipForward className="w-3 h-3" /> {isSkipped ? 'Върни' : 'Минало е'}
+                              </button>
+                            )}
+                          </div>
                         </div>
                       );
                     })}
@@ -1744,229 +1822,698 @@ export default function CashFlowPage() {
                 )}
               </div>
 
-              <div className="rounded-3xl bg-white/[0.03] border border-white/[0.07] p-6 space-y-3">
-                <h3 className="text-base font-semibold text-white">Еднократни планирани събития</h3>
-                {plans.length === 0 ? (
-                  <p className="text-xs text-zinc-500">Няма добавени еднократни събития (Каско, Бонус...).</p>
-                ) : (
-                  <div className="space-y-2">
-                    {plans.map((p) => (
+              {/* Списък правила/вноски + КАТЕГОРИЯ на всяко */}
+              <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+                <div className="lg:col-span-7 space-y-3">
+                  {rules.map((r) => {
+                    const hasCounter = r.total_installments != null && r.total_installments > 0;
+                    const pct = hasCounter
+                      ? Math.min(100, Math.round((r.paid_installments / r.total_installments!) * 100))
+                      : 0;
+                    const remaining = hasCounter ? Math.max(0, r.total_installments! - r.paid_installments) : null;
+
+                    return (
                       <div
-                        key={p.id}
-                        className="rounded-2xl bg-white/[0.02] border border-white/[0.06] px-4 py-3 flex items-center justify-between gap-3"
+                        key={r.id}
+                        className={`rounded-3xl border p-5 space-y-3 ${
+                          r.is_active
+                            ? 'bg-white/[0.03] border-white/[0.08]'
+                            : 'bg-white/[0.015] border-white/[0.04] opacity-60'
+                        }`}
                       >
-                        <div className="flex items-center gap-2">
-                          <span className="text-xs font-semibold px-2 py-0.5 rounded-lg bg-violet-500/20 text-violet-300">
-                            {formatYearMonthBg(p.year_month)}
-                          </span>
-                          <span className="text-sm font-medium text-white">{p.title}</span>
-                        </div>
-                        <div className="flex items-center gap-3">
+                        <div className="flex items-start justify-between gap-3">
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-2 flex-wrap">
+                              <span
+                                className={`text-[10px] font-bold uppercase px-2 py-0.5 rounded-full ${
+                                  r.type === 'income'
+                                    ? 'bg-emerald-500/20 text-emerald-300'
+                                    : 'bg-rose-500/20 text-rose-300'
+                                }`}
+                              >
+                                {r.type === 'income' ? 'Приход' : 'Разход'}
+                              </span>
+                              <h3 className="font-semibold text-white">{r.name}</h3>
+                              {renderCatBadge(r.category_id)}
+                            </div>
+                            <p className="text-xs text-zinc-400 mt-1">
+                              Падеж: {r.day_of_month}-то число
+                              {r.end_date ? ` • Срок до: ${r.end_date}` : ''}
+                              {r.account_id && accById.get(r.account_id)
+                                ? ` • ${accById.get(r.account_id)?.name}`
+                                : ''}
+                            </p>
+                          </div>
                           <span
-                            className={`text-sm font-bold tabular-nums ${
-                              p.type === 'income' ? 'text-emerald-400' : 'text-rose-400'
+                            className={`text-lg font-bold tabular-nums shrink-0 ${
+                              r.type === 'income' ? 'text-emerald-400' : 'text-white'
                             }`}
                           >
-                            {p.type === 'income' ? '+' : '-'}
-                            {fmtEur(Number(p.amount_eur))}
+                            {r.type === 'income' ? '+' : '-'}
+                            {fmtEur(Number(r.amount_eur))}
                           </span>
+                        </div>
+
+                        {hasCounter && (
+                          <div className="space-y-1">
+                            <div className="flex justify-between text-xs">
+                              <span className="text-zinc-300">
+                                Вноска {r.paid_installments} / {r.total_installments}
+                              </span>
+                              <span className="text-zinc-400">
+                                Остават {remaining} ({fmtEur(remaining! * Number(r.amount_eur))})
+                              </span>
+                            </div>
+                            <div className="h-1.5 w-full rounded-full bg-white/[0.06] overflow-hidden">
+                              <div
+                                className="h-full rounded-full bg-gradient-to-r from-amber-400 to-emerald-400"
+                                style={{ width: `${pct}%` }}
+                              />
+                            </div>
+                          </div>
+                        )}
+
+                        <div className="flex items-center justify-between pt-2 border-t border-white/[0.06]">
                           <button
                             type="button"
-                            onClick={() => handleDeletePlan(p.id)}
-                            className="p-1 rounded-lg text-zinc-500 hover:text-rose-400"
+                            onClick={() => handleToggleRule(r)}
+                            className="px-2.5 py-1 rounded-xl bg-white/[0.04] hover:bg-white/[0.08] text-xs text-zinc-400 hover:text-white"
+                          >
+                            {r.is_active ? 'Пауза' : 'Активирай'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteRule(r.id)}
+                            className="p-1.5 rounded-lg text-zinc-500 hover:text-rose-400 hover:bg-rose-500/10"
                           >
                             <Trash2 className="w-4 h-4" />
                           </button>
                         </div>
                       </div>
-                    ))}
+                    );
+                  })}
+                </div>
+
+                <form
+                  onSubmit={handleAddRule}
+                  className="lg:col-span-5 rounded-3xl bg-white/[0.03] border border-white/[0.07] p-6 space-y-4"
+                >
+                  <div className="flex items-center gap-2">
+                    <Plus className="w-5 h-5 text-emerald-400" />
+                    <h3 className="text-base font-semibold text-white">Ново правило / Кредит</h3>
                   </div>
-                )}
+
+                  <div className="grid grid-cols-2 bg-white/[0.04] p-1 rounded-2xl">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setRType('expense');
+                        setRCategoryId('');
+                      }}
+                      className={`py-2 rounded-xl text-xs font-semibold ${
+                        rType === 'expense' ? 'bg-rose-500 text-white' : 'text-zinc-400'
+                      }`}
+                    >
+                      Разход / Кредит
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setRType('income');
+                        setRCategoryId('');
+                      }}
+                      className={`py-2 rounded-xl text-xs font-semibold ${
+                        rType === 'income' ? 'bg-emerald-500 text-zinc-950' : 'text-zinc-400'
+                      }`}
+                    >
+                      Редовен приход
+                    </button>
+                  </div>
+
+                  <input
+                    type="text"
+                    required
+                    placeholder="Име (напр. Ипотека, Заплата, Кредит)"
+                    value={rName}
+                    onChange={(e) => setRName(e.target.value)}
+                    className="w-full rounded-2xl bg-white/[0.04] border border-white/[0.08] px-3.5 py-2.5 text-sm text-white outline-none"
+                  />
+
+                  <div className="grid grid-cols-3 gap-2.5">
+                    <div>
+                      <label className="text-[11px] text-zinc-400 block mb-1">Сума (€)</label>
+                      <input
+                        type="text"
+                        inputMode="decimal"
+                        required
+                        placeholder="262.02"
+                        value={rAmount}
+                        onChange={(e) => setRAmount(e.target.value)}
+                        className="w-full rounded-xl bg-white/[0.04] border border-white/[0.08] px-3 py-2 text-xs text-white"
+                      />
+                    </div>
+                    <div>
+                      <label className="text-[11px] text-zinc-400 block mb-1">Падеж (ден)</label>
+                      <input
+                        type="number"
+                        min={1}
+                        max={31}
+                        value={rDay}
+                        onChange={(e) => {
+                          setRDay(e.target.value);
+                          const num = parseInt(e.target.value, 10);
+                          if (today && !isNaN(num)) setRAlreadyPassed(num < today.getDate());
+                        }}
+                        className="w-full rounded-xl bg-white/[0.04] border border-white/[0.08] px-3 py-2 text-xs text-white"
+                      />
+                    </div>
+                    <div>
+                      <label className="text-[11px] text-zinc-400 block mb-1">Срок до</label>
+                      <input
+                        type="date"
+                        value={rEndDate}
+                        onChange={(e) => setREndDate(e.target.value)}
+                        className="w-full rounded-xl bg-white/[0.04] border border-white/[0.08] px-2 py-2 text-[11px] text-white"
+                      />
+                    </div>
+                  </div>
+
+                  <label className="flex items-start gap-2.5 rounded-2xl bg-amber-500/[0.08] border border-amber-500/20 p-3 text-xs text-amber-100 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={rAlreadyPassed}
+                      onChange={(e) => setRAlreadyPassed(e.target.checked)}
+                      className="accent-amber-400 w-4 h-4 mt-0.5 shrink-0"
+                    />
+                    <span>
+                      <strong>Вече е минало за {formatYearMonthBg(currentYm)}</strong> (започни прогнозата от следващия месец)
+                    </span>
+                  </label>
+
+                  <div className="grid grid-cols-2 gap-3">
+                    <select
+                      value={rCategoryId}
+                      onChange={(e) => setRCategoryId(e.target.value)}
+                      className="rounded-2xl bg-[#12151f] border border-white/[0.08] px-3 py-2.5 text-xs text-white"
+                    >
+                      <option value="">Категория...</option>
+                      {categories
+                        .filter((c) => c.type === rType)
+                        .map((c) => (
+                          <option key={c.id} value={c.id}>
+                            {catLabel(c)}
+                          </option>
+                        ))}
+                    </select>
+                    <select
+                      value={rAccountId}
+                      onChange={(e) => setRAccountId(e.target.value)}
+                      className="rounded-2xl bg-[#12151f] border border-white/[0.08] px-3 py-2.5 text-xs text-white"
+                    >
+                      {accounts.map((a) => (
+                        <option key={a.id} value={a.id}>
+                          {a.name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  {rType === 'expense' && (
+                    <div className="rounded-2xl bg-white/[0.02] border border-white/[0.06] p-3.5 space-y-3">
+                      <label className="flex items-center justify-between text-xs text-zinc-200 cursor-pointer">
+                        <span>Брояч на вноски (напр. 11/18)</span>
+                        <input
+                          type="checkbox"
+                          checked={rHasInstallments}
+                          onChange={(e) => setRHasInstallments(e.target.checked)}
+                          className="accent-emerald-400 w-4 h-4"
+                        />
+                      </label>
+                      {rHasInstallments && (
+                        <div className="grid grid-cols-2 gap-3">
+                          <input
+                            type="number"
+                            min={0}
+                            placeholder="Платени"
+                            value={rPaidInst}
+                            onChange={(e) => setRPaidInst(e.target.value)}
+                            className="rounded-xl bg-white/[0.05] border border-white/[0.08] px-3 py-2 text-xs text-white"
+                          />
+                          <input
+                            type="number"
+                            min={1}
+                            required={rHasInstallments}
+                            placeholder="Общо вноски"
+                            value={rTotalInst}
+                            onChange={(e) => setRTotalInst(e.target.value)}
+                            className="rounded-xl bg-white/[0.05] border border-white/[0.08] px-3 py-2 text-xs text-white"
+                          />
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  <button
+                    type="submit"
+                    className="w-full py-3 rounded-2xl bg-emerald-500 hover:bg-emerald-400 text-zinc-950 font-bold text-sm transition"
+                  >
+                    Добави в графика
+                  </button>
+                </form>
               </div>
             </div>
+          )}
 
-            <form
-              onSubmit={handleAddPlan}
-              className="lg:col-span-5 rounded-3xl bg-white/[0.03] border border-white/[0.07] p-6 space-y-4"
-            >
-              <div className="flex items-center gap-2">
-                <CalendarRange className="w-5 h-5 text-violet-400" />
-                <h3 className="text-base font-semibold text-white">Добави еднократно събитие</h3>
-              </div>
+          {/* ТАБ 3: ПРОЕКТИ + СЪБИТИЯ (С ВИДИМА КАТЕГОРИЯ И МАЧВАНЕ!) */}
+          {activeTab === 'projects' && (
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+              <div className="lg:col-span-7 space-y-4">
+                <div className="rounded-3xl bg-white/[0.03] border border-white/[0.07] p-6 space-y-3">
+                  <div className="flex items-center justify-between">
+                    <h3 className="text-base font-semibold text-white flex items-center gap-2">
+                      <FolderKanban className="w-4 h-4 text-violet-400" />
+                      Проекти с падеж в Cash Flow
+                    </h3>
+                    <span className="text-xs text-zinc-500">{projects.length} активни</span>
+                  </div>
 
-              <div className="grid grid-cols-2 bg-white/[0.04] p-1 rounded-2xl">
-                <button
-                  type="button"
-                  onClick={() => setPType('expense')}
-                  className={`py-2 rounded-xl text-xs font-semibold ${
-                    pType === 'expense' ? 'bg-rose-500 text-white' : 'text-zinc-400'
-                  }`}
-                >
-                  Планиран разход
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setPType('income')}
-                  className={`py-2 rounded-xl text-xs font-semibold ${
-                    pType === 'income' ? 'bg-emerald-500 text-zinc-950' : 'text-zinc-400'
-                  }`}
-                >
-                  Очакван приход
-                </button>
-              </div>
+                  {projects.length === 0 ? (
+                    <p className="text-xs text-zinc-500 py-3">
+                      Създай проект от меню „Проекти“, за да го включиш тук с падеж.
+                    </p>
+                  ) : (
+                    <div className="divide-y divide-white/[0.05]">
+                      {projects.map((proj) => {
+                        const spent = projectSpentMap[proj.id] ?? 0;
+                        const budget = proj.budget_eur != null ? Number(proj.budget_eur) : 0;
+                        const rem = Math.max(0, budget - spent);
+                        const itemizedCount = projectItems.filter(
+                          (it) => it.tag_id === proj.id && it.include_in_cashflow !== false && it.planned_month
+                        ).length;
 
-              <input
-                type="text"
-                required
-                placeholder="Описание (напр. Каско, Бонус, Зимни гуми)"
-                value={pTitle}
-                onChange={(e) => setPTitle(e.target.value)}
-                className="w-full rounded-2xl bg-white/[0.04] border border-white/[0.08] px-3.5 py-2.5 text-sm text-white outline-none"
-              />
-
-              <div className="grid grid-cols-2 gap-3">
-                <input
-                  type="month"
-                  required
-                  value={pMonth}
-                  onChange={(e) => setPMonth(e.target.value)}
-                  className="rounded-2xl bg-white/[0.04] border border-white/[0.08] px-3 py-2.5 text-xs text-white"
-                />
-                <input
-                  type="text"
-                  inputMode="decimal"
-                  required
-                  placeholder="Сума (€)"
-                  value={pAmount}
-                  onChange={(e) => setPAmount(e.target.value)}
-                  className="rounded-2xl bg-white/[0.04] border border-white/[0.08] px-3.5 py-2.5 text-sm text-white"
-                />
-              </div>
-
-              <div className="grid grid-cols-2 gap-3">
-                <select
-                  value={pCategoryId}
-                  onChange={(e) => setPCategoryId(e.target.value)}
-                  className="rounded-2xl bg-[#12151f] border border-white/[0.08] px-3 py-2.5 text-xs text-white"
-                >
-                  <option value="">Категория (по избор)</option>
-                  {categories
-                    .filter((c) => c.type === pType)
-                    .map((c) => (
-                      <option key={c.id} value={c.id}>
-                        {catLabel(c)}
-                      </option>
-                    ))}
-                </select>
-                <select
-                  value={pTagId}
-                  onChange={(e) => setPTagId(e.target.value)}
-                  className="rounded-2xl bg-[#12151f] border border-white/[0.08] px-3 py-2.5 text-xs text-white"
-                >
-                  <option value="">#Таг (по избор)</option>
-                  {tags.map((t) => (
-                    <option key={t.id} value={t.id}>
-                      #{t.name}
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              <button
-                type="submit"
-                className="w-full py-3 rounded-2xl bg-violet-500 hover:bg-violet-400 text-white font-bold text-sm transition"
-              >
-                Добави в календара
-              </button>
-            </form>
-          </div>
-        )}
-
-        {activeTab === 'goals' && (
-          <SavingsGoalsPanel
-            householdId={householdId}
-            goals={goals}
-            onUpdated={(msg) => {
-              notify(msg);
-              setReloadKey((k) => k + 1);
-            }}
-          />
-        )}
-
-        {activeTab === 'closures' && (
-          <div className="rounded-3xl bg-white/[0.03] border border-white/[0.07] p-6 space-y-3">
-            {closures.length === 0 ? (
-              <p className="text-center text-sm text-zinc-400 py-8">
-                Все още нямаш приключени месеци. Използвай „Приключи месеца“ горе.
-              </p>
-            ) : (
-              closures.map((c) => {
-                const isOpen = expandedClosureId === c.id;
-                const snaps = closureAccounts.filter((ca) => ca.closure_id === c.id);
-
-                return (
-                  <div
-                    key={c.id}
-                    className="rounded-2xl bg-white/[0.02] border border-white/[0.07] overflow-hidden"
-                  >
-                    <div
-                      onClick={() => setExpandedClosureId(isOpen ? null : c.id)}
-                      className="px-4 py-3.5 flex flex-wrap items-center justify-between gap-3 hover:bg-white/[0.03] cursor-pointer"
-                    >
-                      <div className="flex items-center gap-2">
-                        <span className="font-bold text-white">{formatYearMonthBg(c.year_month)}</span>
-                        <ChevronDown
-                          className={`w-4 h-4 text-zinc-400 transition-transform ${isOpen ? 'rotate-180' : ''}`}
-                        />
-                      </div>
-
-                      <div className="flex items-center gap-4 text-xs tabular-nums flex-wrap">
-                        <span className="text-emerald-400">+{fmtEur(Number(c.total_income))}</span>
-                        <span className="text-rose-400">-{fmtEur(Number(c.total_expense))}</span>
-                        <span className="text-sky-400">Инв: {fmtEur(Number(c.total_investments))}</span>
-                        <span className="font-bold text-white">Край: {fmtEur(Number(c.closing_balance))}</span>
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            handleDeleteClosure(c.id);
-                          }}
-                          className="p-1 rounded-lg text-zinc-500 hover:text-rose-400"
-                          title="Отключи месеца"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
-                      </div>
-                    </div>
-
-                    {isOpen && snaps.length > 0 && (
-                      <div className="px-4 py-3 border-t border-white/[0.06] bg-black/25 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2">
-                        {snaps.map((s) => (
+                        return (
                           <div
-                            key={s.id}
-                            className="rounded-xl bg-white/[0.03] border border-white/[0.06] p-3 text-xs"
+                            key={proj.id}
+                            className="py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
                           >
-                            <p className="text-zinc-400">{accById.get(s.account_id)?.name ?? 'Сметка'}</p>
-                            <p className="font-bold text-white tabular-nums mt-1">
-                              {fmtEur(Number(s.closing_balance))}
-                            </p>
-                            {Math.abs(Number(s.reconciled_diff)) >= 0.01 && (
-                              <p className="text-[10px] text-amber-300 mt-0.5">
-                                Корекция: {Number(s.reconciled_diff) > 0 ? '+' : ''}
-                                {fmtEur(Number(s.reconciled_diff))}
-                              </p>
+                            <label className="flex items-center gap-3 cursor-pointer">
+                              <input
+                                type="checkbox"
+                                checked={Boolean(proj.include_in_cashflow)}
+                                onChange={(e) =>
+                                  handleToggleProjectInCf(proj, e.target.checked, proj.cashflow_month ?? pMonth)
+                                }
+                                className="accent-emerald-400 w-4 h-4 shrink-0"
+                              />
+                              <div>
+                                <p className="text-sm font-semibold text-white">#{proj.name}</p>
+                                <p className="text-[11px] text-zinc-400">
+                                  {itemizedCount > 0
+                                    ? `${itemizedCount} разписани пера по месеци`
+                                    : `Остатък за прогноза: ${fmtEur(rem)} (от ${fmtEur(budget)})`}
+                                </p>
+                              </div>
+                            </label>
+
+                            {proj.include_in_cashflow && itemizedCount === 0 && (
+                              <input
+                                type="month"
+                                value={proj.cashflow_month ?? pMonth}
+                                onChange={(e) => handleToggleProjectInCf(proj, true, e.target.value)}
+                                className="rounded-xl bg-[#12151f] border border-emerald-400/40 px-2.5 py-1.5 text-xs text-white self-end sm:self-auto"
+                              />
                             )}
                           </div>
-                        ))}
-                      </div>
-                    )}
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+
+                {/* ЕДНОКРАТНИ ПЛАНИРАНИ СЪБИТИЯ (КАТЕГОРИЯ + ТАГ + ПЛАТИ / СВЪРЖИ / МИНАЛО) */}
+                <div className="rounded-3xl bg-white/[0.03] border border-white/[0.07] p-6 space-y-3">
+                  <div className="flex items-center justify-between">
+                    <h3 className="text-base font-semibold text-white">
+                      Еднократни планирани събития ({plans.length})
+                    </h3>
+                    <span className="text-[11px] text-zinc-400">Категория + отчитане без двойно броене</span>
                   </div>
-                );
-              })
+
+                  {plans.length === 0 ? (
+                    <p className="text-xs text-zinc-500">Няма добавени еднократни събития.</p>
+                  ) : (
+                    <div className="space-y-2.5">
+                      {plans.map((p) => {
+                        const isPaid = p.status === 'paid';
+                        const isSkipped = p.status === 'skipped';
+                        const linkedTag = p.tag_id ? tagById.get(p.tag_id) : null;
+
+                        return (
+                          <div
+                            key={p.id}
+                            className={`rounded-2xl border px-4 py-3 space-y-2 transition ${
+                              isPaid || isSkipped
+                                ? 'bg-white/[0.015] border-white/[0.04] opacity-65'
+                                : 'bg-white/[0.025] border-white/[0.07]'
+                            }`}
+                          >
+                            <div className="flex items-start justify-between gap-3">
+                              <div className="min-w-0">
+                                <div className="flex items-center gap-2 flex-wrap">
+                                  <span className="text-xs font-semibold px-2 py-0.5 rounded-lg bg-violet-500/20 text-violet-300 shrink-0">
+                                    {formatYearMonthBg(p.year_month)}
+                                  </span>
+                                  <span className="text-sm font-semibold text-white">{p.title}</span>
+                                  {isPaid && (
+                                    <span className="inline-flex items-center gap-1 text-[10px] px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300">
+                                      <CheckCircle2 className="w-3 h-3" /> Отчетено
+                                    </span>
+                                  )}
+                                  {isSkipped && (
+                                    <span className="text-[10px] px-2 py-0.5 rounded-full bg-zinc-700 text-zinc-300">
+                                      Минало
+                                    </span>
+                                  )}
+                                </div>
+
+                                {/* ВИДИМА КАТЕГОРИЯ И ТАГ НА СЪБИТИЕТО */}
+                                <div className="flex items-center gap-1.5 flex-wrap mt-1.5">
+                                  {renderCatBadge(p.category_id)}
+                                  {linkedTag && (
+                                    <span className="px-1.5 py-0.5 rounded-full bg-violet-500/15 text-violet-300 text-[10px]">
+                                      #{linkedTag.name}
+                                    </span>
+                                  )}
+                                </div>
+                              </div>
+
+                              <span
+                                className={`text-sm font-bold tabular-nums shrink-0 ${
+                                  p.type === 'income' ? 'text-emerald-400' : 'text-rose-400'
+                                }`}
+                              >
+                                {p.type === 'income' ? '+' : '-'}
+                                {fmtEur(Number(p.amount_eur))}
+                              </span>
+                            </div>
+
+                            <div className="flex items-center justify-between gap-2 pt-2 border-t border-white/[0.05]">
+                              <div className="flex items-center gap-1.5 flex-wrap">
+                                {!isPaid && !isSkipped && (
+                                  <>
+                                    <button
+                                      type="button"
+                                      onClick={() => handlePayPlan(p)}
+                                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 text-[11px] font-semibold"
+                                    >
+                                      <Play className="w-3 h-3" /> Плати
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => setMatchingPlan(p)}
+                                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-violet-500/15 hover:bg-violet-500/25 text-violet-200 text-[11px] font-semibold"
+                                      title="Свържи с вече въведена транзакция"
+                                    >
+                                      <Link2 className="w-3 h-3" /> Свържи
+                                    </button>
+                                  </>
+                                )}
+                                <button
+                                  type="button"
+                                  onClick={() => handleTogglePlanStatus(p)}
+                                  className="px-2.5 py-1 rounded-lg bg-white/[0.05] hover:bg-white/[0.1] text-zinc-300 text-[11px]"
+                                >
+                                  {isPaid || isSkipped ? 'Върни в плана' : 'Минало е'}
+                                </button>
+                              </div>
+
+                              <button
+                                type="button"
+                                onClick={() => handleDeletePlan(p.id)}
+                                className="p-1 rounded-lg text-zinc-500 hover:text-rose-400"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              <form
+                onSubmit={handleAddPlan}
+                className="lg:col-span-5 rounded-3xl bg-white/[0.03] border border-white/[0.07] p-6 space-y-4"
+              >
+                <div className="flex items-center gap-2">
+                  <CalendarRange className="w-5 h-5 text-violet-400" />
+                  <h3 className="text-base font-semibold text-white">Добави еднократно събитие</h3>
+                </div>
+
+                <div className="grid grid-cols-2 bg-white/[0.04] p-1 rounded-2xl">
+                  <button
+                    type="button"
+                    onClick={() => setPType('expense')}
+                    className={`py-2 rounded-xl text-xs font-semibold ${
+                      pType === 'expense' ? 'bg-rose-500 text-white' : 'text-zinc-400'
+                    }`}
+                  >
+                    Планиран разход
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPType('income')}
+                    className={`py-2 rounded-xl text-xs font-semibold ${
+                      pType === 'income' ? 'bg-emerald-500 text-zinc-950' : 'text-zinc-400'
+                    }`}
+                  >
+                    Очакван приход
+                  </button>
+                </div>
+
+                <input
+                  type="text"
+                  required
+                  placeholder="Описание (напр. Каско, Бонус, Зимни гуми)"
+                  value={pTitle}
+                  onChange={(e) => setPTitle(e.target.value)}
+                  className="w-full rounded-2xl bg-white/[0.04] border border-white/[0.08] px-3.5 py-2.5 text-sm text-white outline-none"
+                />
+
+                <div className="grid grid-cols-2 gap-3">
+                  <input
+                    type="month"
+                    required
+                    value={pMonth}
+                    onChange={(e) => setPMonth(e.target.value)}
+                    className="rounded-2xl bg-white/[0.04] border border-white/[0.08] px-3 py-2.5 text-xs text-white"
+                  />
+                  <input
+                    type="text"
+                    inputMode="decimal"
+                    required
+                    placeholder="Сума (€)"
+                    value={pAmount}
+                    onChange={(e) => setPAmount(e.target.value)}
+                    className="rounded-2xl bg-white/[0.04] border border-white/[0.08] px-3.5 py-2.5 text-sm text-white"
+                  />
+                </div>
+
+                <div className="grid grid-cols-2 gap-3">
+                  <select
+                    value={pCategoryId}
+                    onChange={(e) => setPCategoryId(e.target.value)}
+                    className="rounded-2xl bg-[#12151f] border border-white/[0.08] px-3 py-2.5 text-xs text-white"
+                  >
+                    <option value="">Категория...</option>
+                    {categories
+                      .filter((c) => c.type === pType)
+                      .map((c) => (
+                        <option key={c.id} value={c.id}>
+                          {catLabel(c)}
+                        </option>
+                      ))}
+                  </select>
+                  <select
+                    value={pTagId}
+                    onChange={(e) => setPTagId(e.target.value)}
+                    className="rounded-2xl bg-[#12151f] border border-white/[0.08] px-3 py-2.5 text-xs text-white"
+                  >
+                    <option value="">#Таг (по избор)</option>
+                    {tags.map((t) => (
+                      <option key={t.id} value={t.id}>
+                        #{t.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <button
+                  type="submit"
+                  className="w-full py-3 rounded-2xl bg-violet-500 hover:bg-violet-400 text-white font-bold text-sm transition"
+                >
+                  Добави в календара
+                </button>
+              </form>
+            </div>
+          )}
+
+          {activeTab === 'goals' && (
+            <SavingsGoalsPanel
+              householdId={householdId}
+              goals={goals}
+              onUpdated={(msg) => {
+                notify(msg);
+                setReloadKey((k) => k + 1);
+              }}
+            />
+          )}
+
+          {activeTab === 'closures' && (
+            <div className="rounded-3xl bg-white/[0.03] border border-white/[0.07] p-6 space-y-3">
+              {closures.length === 0 ? (
+                <p className="text-center text-sm text-zinc-400 py-8">
+                  Все още нямаш приключени месеци. Използвай „Приключи“ горе.
+                </p>
+              ) : (
+                closures.map((c) => {
+                  const isOpen = expandedClosureId === c.id;
+                  const snaps = closureAccounts.filter((ca) => ca.closure_id === c.id);
+
+                  return (
+                    <div
+                      key={c.id}
+                      className="rounded-2xl bg-white/[0.02] border border-white/[0.07] overflow-hidden"
+                    >
+                      <div
+                        onClick={() => setExpandedClosureId(isOpen ? null : c.id)}
+                        className="px-4 py-3.5 flex flex-wrap items-center justify-between gap-3 hover:bg-white/[0.03] cursor-pointer"
+                      >
+                        <div className="flex items-center gap-2">
+                          <span className="font-bold text-white">{formatYearMonthBg(c.year_month)}</span>
+                          <ChevronDown
+                            className={`w-4 h-4 text-zinc-400 transition-transform ${isOpen ? 'rotate-180' : ''}`}
+                          />
+                        </div>
+
+                        <div className="flex items-center gap-4 text-xs tabular-nums flex-wrap">
+                          <span className="text-emerald-400">+{fmtEur(Number(c.total_income))}</span>
+                          <span className="text-rose-400">-{fmtEur(Number(c.total_expense))}</span>
+                          <span className="text-sky-400">Инв: {fmtEur(Number(c.total_investments))}</span>
+                          <span className="font-bold text-white">Край: {fmtEur(Number(c.closing_balance))}</span>
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              handleDeleteClosure(c.id);
+                            }}
+                            className="p-1 rounded-lg text-zinc-500 hover:text-rose-400"
+                            title="Отключи месеца"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </div>
+
+                      {isOpen && snaps.length > 0 && (
+                        <div className="px-4 py-3 border-t border-white/[0.06] bg-black/25 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2">
+                          {snaps.map((s) => (
+                            <div
+                              key={s.id}
+                              className="rounded-xl bg-white/[0.03] border border-white/[0.06] p-3 text-xs"
+                            >
+                              <p className="text-zinc-400">{accById.get(s.account_id)?.name ?? 'Сметка'}</p>
+                              <p className="font-bold text-white tabular-nums mt-1">
+                                {fmtEur(Number(s.closing_balance))}
+                              </p>
+                              {Math.abs(Number(s.reconciled_diff)) >= 0.01 && (
+                                <p className="text-[10px] text-amber-300 mt-0.5">
+                                  Корекция: {Number(s.reconciled_diff) > 0 ? '+' : ''}
+                                  {fmtEur(Number(s.reconciled_diff))}
+                                </p>
+                              )}
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })
+              )}
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* МОДАЛ: СВЪРЖИ (MATCH) ПЛАНИРАНО СЪБИТИЕ С РЕАЛНА ТРАНЗАКЦИЯ */}
+      {matchingPlan && (
+        <div
+          className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4"
+          onClick={() => setMatchingPlan(null)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full sm:max-w-lg max-h-[85vh] overflow-y-auto rounded-t-3xl sm:rounded-3xl bg-[#10131d] border border-white/[0.1] p-5 sm:p-6 space-y-4 shadow-2xl"
+          >
+            <div className="flex items-center justify-between border-b border-white/[0.08] pb-3">
+              <div>
+                <h2 className="text-base font-bold text-white flex items-center gap-2">
+                  <Link2 className="w-4 h-4 text-violet-400" />
+                  Свържи „{matchingPlan.title}“ ({fmtEur(Number(matchingPlan.amount_eur))})
+                </h2>
+                <p className="text-xs text-zinc-400">
+                  Избери вече въведената реална транзакция (подредени по близост на сумата)
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setMatchingPlan(null)}
+                className="p-1.5 rounded-xl text-zinc-400 hover:text-white"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            {matchCandidates.length === 0 ? (
+              <p className="text-xs text-zinc-400 py-6 text-center">
+                Няма намерени несвързани транзакции в последните 3 месеца.
+              </p>
+            ) : (
+              <div className="divide-y divide-white/[0.06]">
+                {matchCandidates.map((tx) => {
+                  const dateStr = new Date(tx.occurred_at).toLocaleDateString('bg-BG', {
+                    day: '2-digit',
+                    month: 'short',
+                  });
+                  return (
+                    <button
+                      key={tx.id}
+                      type="button"
+                      onClick={() => handleMatchPlanToTx(matchingPlan, tx.id)}
+                      className="w-full text-left py-3 px-2 hover:bg-white/[0.05] rounded-xl flex items-center justify-between gap-3 transition"
+                    >
+                      <div className="min-w-0">
+                        <p className="text-sm font-medium text-white truncate">
+                          {tx.note || catById.get(tx.category_id ?? '')?.name || 'Транзакция'}
+                        </p>
+                        <div className="flex items-center gap-2 mt-0.5 flex-wrap">
+                          <span className="text-[11px] text-zinc-400">{dateStr}</span>
+                          {renderCatBadge(tx.category_id)}
+                        </div>
+                      </div>
+                      <span className="text-sm font-bold text-emerald-400 tabular-nums shrink-0">
+                        {fmtEur(Math.abs(Number(tx.amount_eur)))}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
             )}
           </div>
-        )}
-      </div>
+        </div>
+      )}
 
       {/* МОДАЛ: ПРИКЛЮЧИ МЕСЕЦА */}
       {showCloseModal && (
@@ -1977,7 +2524,7 @@ export default function CashFlowPage() {
           <form
             onClick={(e) => e.stopPropagation()}
             onSubmit={handleConfirmCloseMonth}
-            className="w-full sm:max-w-lg max-h-[90vh] overflow-y-auto rounded-t-3xl sm:rounded-3xl bg-[#10131d] border border-white/[0.1] p-6 space-y-5 shadow-2xl"
+            className="w-full sm:max-w-lg max-h-[90vh] overflow-y-auto rounded-t-3xl sm:rounded-3xl bg-[#10131d] border border-white/[0.1] p-5 sm:p-6 space-y-5 shadow-2xl"
           >
             <div className="flex items-center justify-between border-b border-white/[0.08] pb-3">
               <div>
