@@ -96,7 +96,10 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
       <div className="pointer-events-none fixed inset-x-0 -top-40 h-96 bg-[radial-gradient(ellipse_at_top,_rgba(16,185,129,0.12),_transparent_65%)]" />
 
       {/* MOBILE TOP BAR */}
-      <header className="md:hidden sticky top-0 z-40 w-full bg-[#07080d]/90 backdrop-blur-xl border-b border-white/[0.06] px-3.5 py-2.5 flex items-center justify-between">
+      <header
+        className="md:hidden sticky top-0 z-40 w-full bg-[#07080d]/95 backdrop-blur-xl border-b border-white/[0.06] px-3.5 pb-2.5 flex items-center justify-between"
+        style={{ paddingTop: 'calc(0.625rem + env(safe-area-inset-top, 0px))' }}
+      >
         <Link href="/" className="flex items-center gap-2">
           <div className="w-8 h-8 rounded-xl bg-gradient-to-br from-emerald-400 to-teal-600 flex items-center justify-center">
             <Wallet className="w-4 h-4 text-zinc-950" />
@@ -152,7 +155,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
         </div>
       </header>
 
-      <div className="flex min-h-screen w-full relative z-10">
+      <div className="flex min-h-screen w-full max-w-full overflow-x-clip relative z-10">
         {/* DESKTOP SIDEBAR */}
         <aside className="hidden md:flex md:w-64 md:flex-col md:fixed md:inset-y-0 border-r border-white/[0.06] bg-[#0b0d14]/90 backdrop-blur-xl px-4 py-6">
           <div className="flex items-center gap-3 px-2 mb-8">
@@ -220,7 +223,10 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
       </div>
 
       {/* MOBILE FLOATING GLASS DOCK */}
-      <nav className="md:hidden fixed bottom-3 inset-x-3 z-50">
+      <nav
+        className="md:hidden fixed inset-x-3 z-50"
+        style={{ bottom: 'max(0.75rem, env(safe-area-inset-bottom, 0px))' }}
+      >
         <div className="max-w-md mx-auto bg-[#12151f]/95 backdrop-blur-xl border border-white/[0.09] rounded-3xl px-2 py-2 shadow-2xl shadow-black/60 grid grid-cols-5 items-center">
           <Link
             href="/"

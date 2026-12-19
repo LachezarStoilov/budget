@@ -35,7 +35,7 @@ import BalanceEditModal from '@/components/BalanceEditModal';
 
 const BG_MONTHS_SHORT = ['Яну', 'Фев', 'Мар', 'Апр', 'Май', 'Юни', 'Юли', 'Авг', 'Сеп', 'Окт', 'Ное', 'Дек'];
 
-type PeriodMode = 'month' | 'quarter' | 'ytd';
+type PeriodMode = 'month' | 'ytd';
 
 interface TxRow {
   id: string;
@@ -61,24 +61,10 @@ function getPeriodBounds(anchor: Date, mode: PeriodMode) {
     const end = new Date(y, m + 1, 1);
     const prevStart = new Date(y, m - 1, 1);
     const prevEnd = start;
-    const label = start.toLocaleDateString('bg-BG', { month: 'long', year: 'numeric' });
+    const label = start
+      .toLocaleDateString('bg-BG', { month: 'long', year: 'numeric' })
+      .replace(/\s*г\.?$/i, '');
     return { start, end, prevStart, prevEnd, label, compareText: 'спрямо предх. месец' };
-  }
-
-  if (mode === 'quarter') {
-    const q = Math.floor(m / 3);
-    const start = new Date(y, q * 3, 1);
-    const end = new Date(y, q * 3 + 3, 1);
-    const prevStart = new Date(y, q * 3 - 3, 1);
-    const prevEnd = start;
-    return {
-      start,
-      end,
-      prevStart,
-      prevEnd,
-      label: `Q${q + 1} ${y}`,
-      compareText: 'спрямо предх. тримесечие',
-    };
   }
 
   // YTD / Година
@@ -91,7 +77,7 @@ function getPeriodBounds(anchor: Date, mode: PeriodMode) {
     end,
     prevStart,
     prevEnd,
-    label: `Година ${y} (YTD)`,
+    label: `${y} (YTD)`,
     compareText: `спрямо ${y - 1} г.`,
   };
 }
@@ -330,7 +316,13 @@ export default function DashboardPage() {
   const totalBalance = accounts.reduce((s, a) => s + Number(a.current_balance ?? 0), 0);
   const netFlow = analytics.income - analytics.expense;
   const spendRatio =
-    analytics.income > 0 ? Math.min(100, Math.round((analytics.expense / analytics.income) * 100)) : 0;
+    analytics.income > 0
+      ? Math.round((analytics.expense / analytics.income) * 100)
+      : analytics.expense > 0
+        ? 100
+        : 0;
+  const isOverBudget = analytics.expense > analytics.income;
+  const spendBarWidth = Math.min(100, Math.max(0, spendRatio));
   const momDelta =
     analytics.prevExpense > 0
       ? Math.round(((analytics.expense - analytics.prevExpense) / analytics.prevExpense) * 100)
@@ -340,7 +332,6 @@ export default function DashboardPage() {
     setAnchorDate((prev) => {
       if (!prev) return null;
       if (periodMode === 'month') return new Date(prev.getFullYear(), prev.getMonth() + delta, 1);
-      if (periodMode === 'quarter') return new Date(prev.getFullYear(), prev.getMonth() + delta * 3, 1);
       return new Date(prev.getFullYear() + delta, prev.getMonth(), 1);
     });
     setExpandedCatId(null);
@@ -355,7 +346,7 @@ export default function DashboardPage() {
 
   return (
     <div className="space-y-6">
-      {/* HEADER + ПЕРИОД СЕЛЕКТОР (МЕСЕЦ / ТРИМЕСЕЧИЕ / YTD) */}
+      {/* HEADER + ПЕРИОД СЕЛЕКТОР (МЕСЕЦ / YTD) */}
       <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
         <div>
           <div className="flex items-center gap-3 flex-wrap">
@@ -369,12 +360,11 @@ export default function DashboardPage() {
           <p className="text-sm text-zinc-400">Реален паричен поток и наличности в EUR</p>
         </div>
 
-        <div className="flex items-center gap-2.5 flex-wrap">
-          <div className="flex items-center bg-white/[0.04] border border-white/[0.08] rounded-2xl p-1">
+        <div className="flex items-center justify-between lg:justify-end gap-2 w-full lg:w-auto min-w-0">
+          <div className="flex items-center bg-white/[0.04] border border-white/[0.08] rounded-2xl p-1 shrink-0">
             {(
               [
                 { id: 'month', label: 'Месец' },
-                { id: 'quarter', label: 'Тримесечие' },
                 { id: 'ytd', label: 'Година (YTD)' },
               ] as const
             ).map((opt) => (
@@ -385,7 +375,7 @@ export default function DashboardPage() {
                   setPeriodMode(opt.id);
                   setExpandedCatId(null);
                 }}
-                className={`px-3 py-1.5 rounded-xl text-xs font-semibold transition ${
+                className={`px-2.5 sm:px-3 py-1.5 rounded-xl text-[11px] sm:text-xs font-semibold whitespace-nowrap transition ${
                   periodMode === opt.id ? 'bg-white text-zinc-950' : 'text-zinc-400 hover:text-white'
                 }`}
               >
@@ -394,19 +384,21 @@ export default function DashboardPage() {
             ))}
           </div>
 
-          <div className="flex items-center gap-1 bg-white/[0.04] border border-white/[0.08] rounded-2xl p-1 backdrop-blur-md">
+          <div className="flex items-center justify-between gap-0.5 bg-white/[0.04] border border-white/[0.08] rounded-2xl p-1 backdrop-blur-md flex-1 lg:flex-initial min-w-0">
             <button
+              type="button"
               onClick={() => shiftPeriod(-1)}
-              className="p-2 rounded-xl text-zinc-400 hover:text-white hover:bg-white/[0.06] transition"
+              className="p-1.5 sm:p-2 rounded-xl text-zinc-400 hover:text-white hover:bg-white/[0.06] transition shrink-0"
             >
               <ChevronLeft className="w-4 h-4" />
             </button>
-            <span className="px-3 text-sm font-semibold capitalize text-white min-w-[140px] text-center">
+            <span className="px-1.5 sm:px-3 text-xs sm:text-sm font-semibold capitalize text-white text-center truncate sm:min-w-[130px]">
               {bounds?.label ?? 'Зареждане...'}
             </span>
             <button
+              type="button"
               onClick={() => shiftPeriod(1)}
-              className="p-2 rounded-xl text-zinc-400 hover:text-white hover:bg-white/[0.06] transition"
+              className="p-1.5 sm:p-2 rounded-xl text-zinc-400 hover:text-white hover:bg-white/[0.06] transition shrink-0"
             >
               <ChevronRight className="w-4 h-4" />
             </button>
@@ -511,7 +503,11 @@ export default function DashboardPage() {
           <div className="space-y-3">
             <div className="flex items-center justify-between text-xs gap-2 flex-wrap">
               <span className="text-zinc-400">
-                Изразходвани <strong className="text-white">{spendRatio}%</strong> от приходите за периода
+                Изразходвани{' '}
+                <strong className={isOverBudget ? 'text-rose-400 font-bold' : 'text-white'}>
+                  {spendRatio}%
+                </strong>{' '}
+                от приходите за периода
               </span>
               <button
                 type="button"
@@ -530,11 +526,13 @@ export default function DashboardPage() {
             <div className="h-2.5 w-full rounded-full bg-white/[0.06] overflow-hidden">
               <div
                 className={`h-full rounded-full transition-all duration-500 ${
-                  spendRatio >= 100
-                    ? 'bg-gradient-to-r from-rose-500 to-amber-500'
-                    : 'bg-gradient-to-r from-emerald-400 to-teal-400'
+                  isOverBudget
+                    ? 'bg-gradient-to-r from-rose-600 to-red-500'
+                    : spendRatio >= 90
+                      ? 'bg-gradient-to-r from-amber-500 to-rose-500'
+                      : 'bg-gradient-to-r from-emerald-400 to-teal-400'
                 }`}
-                style={{ width: `${spendRatio}%` }}
+                style={{ width: `${spendBarWidth}%` }}
               />
             </div>
           </div>
