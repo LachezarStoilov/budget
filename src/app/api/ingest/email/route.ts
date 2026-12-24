@@ -3,6 +3,7 @@ import { NextResponse } from 'next/server';
 import { createClient } from '@supabase/supabase-js';
 import { GoogleGenAI } from '@google/genai';
 import { findDuplicateByExternalHash, findFuzzyDuplicate } from '@/lib/duplicates';
+import { sendPushToHousehold } from '@/lib/webPush';
 
 const BGN_TO_EUR_RATE = 1.95583;
 
@@ -333,6 +334,32 @@ ${truncatedBody}`;
       return NextResponse.json({ error: insertError.message }, { status: 500 });
     }
 
+    // 9. Web Push известие + обновяване на App Badge на iPhone / PWA
+    let pushResult: { sent: number; failed: number; removed: number } | null = null;
+    try {
+      const { count: pendingCount } = await supabase
+        .from('pending_transactions')
+        .select('id', { count: 'exact', head: true })
+        .eq('household_id', householdId)
+        .eq('status', 'pending');
+
+      const badgeCount = Math.max(1, typeof pendingCount === 'number' ? pendingCount : 1);
+      const sign = txType === 'income' ? '+' : '-';
+      const title = fuzzyDuplicate
+        ? 'BudgetFlow • Вероятен дубликат в Inbox'
+        : 'BudgetFlow • Нова транзакция в Inbox';
+
+      pushResult = await sendPushToHousehold(supabase, householdId, {
+        title,
+        body: `${merchant} • ${sign}${amountEur.toFixed(2)} €`,
+        url: '/inbox',
+        badge: badgeCount,
+        tag: 'budgetflow-inbox',
+      });
+    } catch {
+      // Push грешка не трябва да проваля приемането на имейла
+    }
+
     return NextResponse.json({
       status: 'created',
       id: inserted?.id ?? null,
@@ -341,6 +368,7 @@ ${truncatedBody}`;
       merchant,
       duplicate_of_tx_id: fuzzyDuplicate?.id ?? null,
       matched_plan_id: matchedPlanId,
+      push: pushResult,
     });
   } catch (err) {
     const msg = err instanceof Error ? err.message : 'Грешка при обработка на имейла.';

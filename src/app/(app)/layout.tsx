@@ -33,6 +33,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
   const router = useRouter();
   const supabase = useMemo(() => createClient(), []);
   const [pendingInboxCount, setPendingInboxCount] = useState(0);
+  const [inboxCountLoaded, setInboxCountLoaded] = useState(false);
 
   const loadInboxCount = useCallback(async () => {
     if (typeof navigator !== 'undefined' && !navigator.onLine) return;
@@ -43,6 +44,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
         .eq('status', 'pending');
       if (typeof count === 'number') {
         setPendingInboxCount(count);
+        setInboxCountLoaded(true);
       }
     } catch {
       // Игнорираме грешка при офлайн
@@ -60,6 +62,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
           .eq('status', 'pending');
         if (active && typeof count === 'number') {
           setPendingInboxCount(count);
+          setInboxCountLoaded(true);
         }
       } catch {
         // Игнорираме грешка при офлайн
@@ -70,6 +73,20 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
       active = false;
     };
   }, [supabase, pathname]);
+
+  // Синхронизира червения бадж на иконката на iPhone / PWA с броя чакащи в Inbox
+  useEffect(() => {
+    if (!inboxCountLoaded || typeof navigator === 'undefined') return;
+    const nav = navigator as Navigator & {
+      setAppBadge?: (count?: number) => Promise<void>;
+      clearAppBadge?: () => Promise<void>;
+    };
+    if (pendingInboxCount > 0 && typeof nav.setAppBadge === 'function') {
+      nav.setAppBadge(pendingInboxCount).catch(() => {});
+    } else if (pendingInboxCount === 0 && typeof nav.clearAppBadge === 'function') {
+      nav.clearAppBadge().catch(() => {});
+    }
+  }, [pendingInboxCount, inboxCountLoaded]);
 
   useEffect(() => {
     function handleUpdate() {

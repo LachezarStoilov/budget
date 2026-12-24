@@ -22,6 +22,7 @@ import {
 } from 'lucide-react';
 import { createClient } from '@/lib/supabase/client';
 import { Account, CashflowPlan, Category, PendingTransaction, Tag, fmtEur } from '@/lib/types';
+import PushNotificationToggle from '@/components/PushNotificationToggle';
 
 interface DuplicateTxInfo {
   id: string;
@@ -374,7 +375,11 @@ export default function InboxPage() {
           </div>
         </div>
 
-        <div className="flex items-center gap-2 shrink-0">
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <PushNotificationToggle
+            onStatusMessage={(msg) => showToast(msg)}
+            onErrorMessage={(msg) => setErrorMsg(msg)}
+          />
           <button
             type="button"
             onClick={() => loadData(true)}
