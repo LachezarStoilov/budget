@@ -21,6 +21,7 @@ import {
 } from 'lucide-react';
 import { createClient } from '@/lib/supabase/client';
 import { Account, CashflowPlan, Category, PendingTransaction, Tag, fmtEur } from '@/lib/types';
+import { getAutoTagIdsForDate } from '@/lib/autoTag';
 import PushNotificationToggle from '@/components/PushNotificationToggle';
 
 interface DuplicateTxInfo {
@@ -135,7 +136,7 @@ export default function InboxPage() {
             accountId: p.account_id ?? defaultAccId,
             categoryId: p.suggested_category_id ?? '',
             occurredAt: toLocalDateTimeInput(p.occurred_at),
-            tagIds: [],
+            tagIds: p.type === 'income' ? [] : getAutoTagIdsForDate(tagList, p.occurred_at),
             linkPlan: Boolean(p.matched_plan_id),
           };
         }

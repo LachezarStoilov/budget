@@ -14,8 +14,12 @@ import {
   FolderKanban,
   BarChart3,
   Inbox,
+  Plane,
+  X,
 } from 'lucide-react';
 import { createClient } from '@/lib/supabase/client';
+import { Tag } from '@/lib/types';
+import { getAutoTagsForDate } from '@/lib/autoTag';
 import OfflineSyncBanner from '@/components/OfflineSyncBanner';
 
 const navItems = [
@@ -34,6 +38,23 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
   const supabase = useMemo(() => createClient(), []);
   const [pendingInboxCount, setPendingInboxCount] = useState(0);
   const [inboxCountLoaded, setInboxCountLoaded] = useState(false);
+  const [activeAutoTags, setActiveAutoTags] = useState<Tag[]>([]);
+
+  const loadActiveAutoTags = useCallback(async () => {
+    if (typeof navigator !== 'undefined' && !navigator.onLine) return;
+    try {
+      const { data } = await supabase
+        .from('tags')
+        .select('*')
+        .eq('is_active', true)
+        .or('auto_tag_active.eq.true,auto_tag_by_dates.eq.true');
+      if (data) {
+        setActiveAutoTags(getAutoTagsForDate(data as Tag[], new Date()));
+      }
+    } catch {
+      // Игнорираме при офлайн
+    }
+  }, [supabase]);
 
   const loadInboxCount = useCallback(async () => {
     if (typeof navigator !== 'undefined' && !navigator.onLine) return;
@@ -69,10 +90,11 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
       }
     }
     void fetchCount();
+    void loadActiveAutoTags();
     return () => {
       active = false;
     };
-  }, [supabase, pathname]);
+  }, [supabase, pathname, loadActiveAutoTags]);
 
   // Синхронизира червения бадж на иконката на iPhone / PWA с броя чакащи в Inbox
   useEffect(() => {
@@ -92,15 +114,25 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
     function handleUpdate() {
       loadInboxCount();
     }
+    function handleAutoTagUpdate() {
+      void loadActiveAutoTags();
+    }
     window.addEventListener('budgetflow:inbox-updated', handleUpdate);
+    window.addEventListener('budgetflow:autotag-updated', handleAutoTagUpdate);
     window.addEventListener('focus', handleUpdate);
     window.addEventListener('online', handleUpdate);
     return () => {
       window.removeEventListener('budgetflow:inbox-updated', handleUpdate);
+      window.removeEventListener('budgetflow:autotag-updated', handleAutoTagUpdate);
       window.removeEventListener('focus', handleUpdate);
       window.removeEventListener('online', handleUpdate);
     };
-  }, [loadInboxCount]);
+  }, [loadInboxCount, loadActiveAutoTags]);
+
+  async function stopManualAutoTag(tagId: string) {
+    await supabase.from('tags').update({ auto_tag_active: false }).eq('id', tagId);
+    window.dispatchEvent(new Event('budgetflow:autotag-updated'));
+  }
 
   async function handleLogout() {
     await supabase.auth.signOut();
@@ -234,6 +266,37 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
         <main className="flex-1 min-w-0 w-full md:pl-64 pb-28 md:pb-10">
           <div className="w-full max-w-6xl mx-auto px-3 sm:px-6 lg:px-8 py-4 sm:py-8">
             <OfflineSyncBanner />
+            {activeAutoTags.length > 0 && (
+              <div className="mb-4 rounded-2xl bg-sky-500/10 border border-sky-400/30 px-3.5 py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
+                <div className="flex items-center gap-2 min-w-0 flex-wrap">
+                  <Plane className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+                  <span className="text-sky-200 font-medium">
+                    Авто-тагване на разходи:
+                  </span>
+                  {activeAutoTags.map((t) => (
+                    <span
+                      key={t.id}
+                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-sky-500/20 text-sky-200 font-semibold"
+                    >
+                      #{t.name}
+                      {t.auto_tag_active && (
+                        <button
+                          type="button"
+                          onClick={() => stopManualAutoTag(t.id)}
+                          title="Спри ръчното авто-тагване"
+                          className="ml-0.5 hover:text-rose-300"
+                        >
+                          <X className="w-3 h-3" />
+                        </button>
+                      )}
+                    </span>
+                  ))}
+                </div>
+                <Link href="/settings" className="text-[11px] text-sky-300 hover:underline shrink-0">
+                  Настройки
+                </Link>
+              </div>
+            )}
             {children}
           </div>
         </main>

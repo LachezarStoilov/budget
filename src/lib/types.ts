@@ -33,6 +33,8 @@ export interface Tag {
   status?: 'active' | 'completed';
   include_in_cashflow?: boolean;
   cashflow_month?: string | null;
+  auto_tag_active?: boolean;
+  auto_tag_by_dates?: boolean;
 }
 
 export interface ProjectBudgetItem {

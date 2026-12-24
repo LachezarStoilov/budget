@@ -24,6 +24,7 @@ import {
 import { createClient } from '@/lib/supabase/client';
 import { Account, Category, NoteSuggestion, Tag, fmtEur } from '@/lib/types';
 import { DuplicateCandidate, findFuzzyDuplicate } from '@/lib/duplicates';
+import { getAutoTagIdsForDate } from '@/lib/autoTag';
 import {
   OfflineTxItem,
   enqueueOfflineEntry,
@@ -74,6 +75,7 @@ export default function AddTransactionPage() {
   const [parentCatId, setParentCatId] = useState('');
   const [categoryId, setCategoryId] = useState('');
   const [selectedTags, setSelectedTags] = useState<string[]>([]);
+  const userTouchedTagsRef = useRef(false);
   const [newTagName, setNewTagName] = useState('');
   const [isRefund, setIsRefund] = useState(false);
   const [occurredAt, setOccurredAt] = useState('');
@@ -102,6 +104,17 @@ export default function AddTransactionPage() {
   const [categories, setCategories] = useState<Category[]>([]);
   const [tags, setTags] = useState<Tag[]>([]);
   const [suggestions, setSuggestions] = useState<NoteSuggestion[]>([]);
+
+  // Автоматично избира активните проектни тагове за разходи (ръчен режим или по дати)
+  useEffect(() => {
+    if (userTouchedTagsRef.current) return;
+    if (txType !== 'expense') {
+      setSelectedTags([]);
+      return;
+    }
+    if (tags.length === 0 || !occurredAt) return;
+    setSelectedTags(getAutoTagIdsForDate(tags, occurredAt));
+  }, [tags, occurredAt, txType]);
 
   useEffect(() => {
     let active = true;
@@ -372,7 +385,10 @@ export default function AddTransactionPage() {
         { key: `s-${splitCounterRef.current++}`, categoryId: '', amount: '', note: '' },
       ]);
     }
-    setOccurredAt(getLocalDateTimeValue());
+    const nextOccurred = getLocalDateTimeValue();
+    setOccurredAt(nextOccurred);
+    userTouchedTagsRef.current = false;
+    setSelectedTags(txType === 'expense' ? getAutoTagIdsForDate(tags, nextOccurred) : []);
     setSavedToast(toastText);
     setTimeout(() => setSavedToast(null), 3200);
   }
@@ -1072,11 +1088,12 @@ export default function AddTransactionPage() {
                     <button
                       type="button"
                       key={t.id}
-                      onClick={() =>
+                      onClick={() => {
+                        userTouchedTagsRef.current = true;
                         setSelectedTags((prev) =>
                           active ? prev.filter((id) => id !== t.id) : [...prev, t.id]
-                        )
-                      }
+                        );
+                      }}
                       className={`px-3 py-1 rounded-full text-xs border transition ${
                         active
                           ? 'bg-violet-500/25 border-violet-400 text-violet-200 font-medium'
