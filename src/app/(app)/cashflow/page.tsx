@@ -8,7 +8,6 @@ import {
   CheckCircle2,
   Lock,
   AlertTriangle,
-  Sparkles,
   X,
   Check,
   Repeat,
@@ -1707,7 +1706,7 @@ export default function CashFlowPage() {
                               key={loan}
                               className="inline-flex items-center gap-1 text-[10px] px-1.5 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300"
                             >
-                              <Sparkles className="w-2.5 h-2.5" /> Приключва: {loan}
+                              Приключва: {loan}
                             </span>
                           ))}
                         </div>

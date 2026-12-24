@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useMemo, useState } from 'react';
-import { Sparkles, BarChart3, Loader2, TrendingUp, Award } from 'lucide-react';
+import { BarChart3, Loader2, TrendingUp, Award } from 'lucide-react';
 import {
   BarChart,
   Bar,
@@ -57,9 +57,6 @@ export default function AnalyticsPage() {
 
   const [catHistoryTxs, setCatHistoryTxs] = useState<CatHistoryTx[]>([]);
   const [catHistoryLoading, setCatHistoryLoading] = useState(false);
-
-  const [auditText, setAuditText] = useState<string | null>(null);
-  const [auditLoading, setAuditLoading] = useState(false);
 
   useEffect(() => {
     const now = new Date();
@@ -362,35 +359,6 @@ export default function AnalyticsPage() {
     return { points, total, avg, maxPoint };
   }, [catHistoryTxs, catRange, year, nowDate]);
 
-  async function runAudit() {
-    setAuditLoading(true);
-    setAuditText(null);
-    try {
-      const res = await fetch('/api/ai/audit', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          summary: {
-            year,
-            totalIncome: Math.round(data.curIncome),
-            totalExpense: Math.round(data.curExpense),
-            totalInvestments: Math.round(data.curInvestments),
-            previousYearExpense: Math.round(data.prevExpense),
-            categoriesYoY: data.catTotals,
-            topMerchants: data.topNotes.slice(0, 8),
-          },
-        }),
-      });
-      const json = await res.json();
-      if (!res.ok) throw new Error(json.error || 'Грешка');
-      setAuditText(json.audit);
-    } catch (e) {
-      setAuditText(e instanceof Error ? e.message : 'Грешка при AI одит.');
-    } finally {
-      setAuditLoading(false);
-    }
-  }
-
   const savingsRate =
     data.curIncome > 0
       ? Math.round(((data.curIncome - (data.curExpense - data.curInvestments)) / data.curIncome) * 100)
@@ -405,7 +373,7 @@ export default function AnalyticsPage() {
       {/* HEADER */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
-          <h1 className="text-2xl font-bold tracking-tight text-white">Анализи и AI Одит</h1>
+          <h1 className="text-2xl font-bold tracking-tight text-white">Анализи</h1>
           <p className="text-sm text-zinc-400">Сравнение година/година, трендове по категории и топ разходи</p>
         </div>
 
@@ -426,28 +394,8 @@ export default function AnalyticsPage() {
               ))}
             </div>
           )}
-
-          <button
-            type="button"
-            disabled={auditLoading || loading}
-            onClick={runAudit}
-            className="inline-flex items-center gap-2 px-4 py-2.5 rounded-2xl bg-gradient-to-r from-violet-500 to-fuchsia-500 hover:from-violet-400 hover:to-fuchsia-400 text-white font-bold text-xs shadow-lg shadow-violet-500/20 disabled:opacity-50 transition"
-          >
-            {auditLoading ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Sparkles className="w-3.5 h-3.5" />}
-            AI Финансов одит
-          </button>
         </div>
       </div>
-
-      {/* AI ОДИТ КАРТА */}
-      {auditText && (
-        <div className="rounded-3xl bg-gradient-to-br from-violet-500/[0.1] to-emerald-500/[0.05] border border-violet-400/30 p-6 space-y-2">
-          <p className="text-xs font-bold uppercase tracking-wider text-violet-300 flex items-center gap-1.5">
-            <Sparkles className="w-3.5 h-3.5" /> Gemini Одит за {year} г.
-          </p>
-          <p className="text-sm text-zinc-100 whitespace-pre-line leading-relaxed">{auditText}</p>
-        </div>
-      )}
 
       {/* ГОДИШНИ KPI */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">

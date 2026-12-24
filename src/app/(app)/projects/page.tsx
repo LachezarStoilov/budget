@@ -7,7 +7,6 @@ import {
   ArrowLeft,
   Trash2,
   Check,
-  Sparkles,
   CheckCircle2,
   Calendar,
   Pencil,
@@ -1006,7 +1005,7 @@ export default function ProjectsPage() {
       {plainTags.length > 0 && (
         <div className="rounded-3xl bg-white/[0.02] border border-white/[0.06] p-5 space-y-3">
           <div className="flex items-center gap-2">
-            <Sparkles className="w-4 h-4 text-amber-400" />
+            <FolderKanban className="w-4 h-4 text-amber-400" />
             <h2 className="text-sm font-semibold text-white">Превърни съществуващ #таг в проект с бюджет</h2>
           </div>
           <div className="flex flex-wrap gap-2">

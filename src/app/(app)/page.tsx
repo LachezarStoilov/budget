@@ -13,9 +13,9 @@ import {
   Ticket,
   TrendingUp,
   Plus,
-  Sparkles,
   Pencil,
   Check,
+  SlidersHorizontal,
 } from 'lucide-react';
 import {
   PieChart,
@@ -30,7 +30,7 @@ import {
   CartesianGrid,
 } from 'recharts';
 import { createClient } from '@/lib/supabase/client';
-import { Account, Category, fmtEur } from '@/lib/types';
+import { Account, Category, CategoryBudget, fmtEur } from '@/lib/types';
 import BalanceEditModal from '@/components/BalanceEditModal';
 
 const BG_MONTHS_SHORT = ['Яну', 'Фев', 'Мар', 'Апр', 'Май', 'Юни', 'Юли', 'Авг', 'Сеп', 'Окт', 'Ное', 'Дек'];
@@ -92,6 +92,7 @@ export default function DashboardPage() {
 
   const [accounts, setAccounts] = useState<Account[]>([]);
   const [categories, setCategories] = useState<Category[]>([]);
+  const [budgets, setBudgets] = useState<CategoryBudget[]>([]);
   const [periodTxs, setPeriodTxs] = useState<TxRow[]>([]);
   const [prevPeriodTxs, setPrevPeriodTxs] = useState<TxRow[]>([]);
   const [trendTxs, setTrendTxs] = useState<TxRow[]>([]);
@@ -145,9 +146,11 @@ export default function DashboardPage() {
           ? new Date(anchorDate!.getFullYear(), 0, 1)
           : new Date(bounds.end.getFullYear(), bounds.end.getMonth() - 6, 1);
 
-      const [accRes, catRes, curData, prevData, trendData, recentRes] = await Promise.all([
+      const ym = `${anchorDate!.getFullYear()}-${String(anchorDate!.getMonth() + 1).padStart(2, '0')}`;
+      const [accRes, catRes, budRes, curData, prevData, trendData, recentRes] = await Promise.all([
         supabase.from('account_balances').select('*').eq('is_archived', false).order('name'),
         supabase.from('categories').select('*'),
+        supabase.from('category_budgets').select('*').in('year_month', ['DEFAULT', ym]),
         fetchAllInRange(bounds.start.toISOString(), bounds.end.toISOString()),
         fetchAllInRange(bounds.prevStart.toISOString(), bounds.prevEnd.toISOString()),
         periodMode === 'ytd'
@@ -168,6 +171,7 @@ export default function DashboardPage() {
       if (!active) return;
       if (accRes.data) setAccounts(accRes.data as Account[]);
       if (catRes.data) setCategories(catRes.data as Category[]);
+      if (budRes.data) setBudgets(budRes.data as CategoryBudget[]);
       setPeriodTxs(curData);
       setPrevPeriodTxs(prevData);
       setTrendTxs(periodMode === 'ytd' ? curData : trendData ?? []);
@@ -187,6 +191,25 @@ export default function DashboardPage() {
     () => (anchorDate ? getPeriodBounds(anchorDate, periodMode) : null),
     [anchorDate, periodMode]
   );
+
+  // Планиран бюджет по родителска категория (DEFAULT + override за конкретния месец)
+  const budgetByParent = useMemo(() => {
+    const map = new Map<string, number>();
+    if (!anchorDate || periodMode !== 'month') return map;
+    const ym = `${anchorDate.getFullYear()}-${String(anchorDate.getMonth() + 1).padStart(2, '0')}`;
+    const defaults = new Map<string, number>();
+    const monthOvs = new Map<string, number>();
+
+    for (const b of budgets) {
+      const cat = catById.get(b.category_id);
+      const pId = cat?.parent_id ?? b.category_id;
+      const target = b.year_month === ym ? monthOvs : defaults;
+      target.set(pId, (target.get(pId) ?? 0) + Number(b.limit_eur));
+    }
+    for (const [k, v] of defaults) map.set(k, v);
+    for (const [k, v] of monthOvs) map.set(k, v);
+    return map;
+  }, [budgets, catById, anchorDate, periodMode]);
 
   const analytics = useMemo(() => {
     if (!anchorDate || !bounds) {
@@ -519,7 +542,7 @@ export default function DashboardPage() {
                     : 'bg-white/[0.04] border-white/[0.08] text-zinc-400'
                 }`}
               >
-                <Sparkles className="w-3 h-3" />
+                <SlidersHorizontal className="w-3 h-3" />
                 {includeInvestments ? 'Инвестиции: включени' : 'Инвестиции: скрити'}
               </button>
             </div>
@@ -617,11 +640,16 @@ export default function DashboardPage() {
                 </div>
               </div>
 
-              {/* Списък без рязане на имена на категории */}
+              {/* Списък под Donut-а: прогрес спрямо планирания бюджет */}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                 {analytics.catBreakdown.map((item) => {
-                  const pct =
+                  const sharePct =
                     analytics.expense > 0 ? Math.round((item.value / analytics.expense) * 100) : 0;
+                  const limitEur = budgetByParent.get(item.id) ?? 0;
+                  const hasLimit = limitEur > 0;
+                  const budgetPct = hasLimit ? Math.round((item.value / limitEur) * 100) : sharePct;
+                  const isOverLimit = hasLimit && item.value > limitEur;
+                  const barWidth = isOverLimit ? 100 : Math.min(100, Math.max(budgetPct, 3));
                   const hasSubs = item.subList.length > 0;
                   const isOpen = expandedCatId === item.id;
                   const isHovered = hoveredCatId === item.id;
@@ -632,9 +660,11 @@ export default function DashboardPage() {
                       onMouseEnter={() => setHoveredCatId(item.id)}
                       onMouseLeave={() => setHoveredCatId(null)}
                       className={`rounded-2xl border overflow-hidden transition ${
-                        isHovered
-                          ? 'bg-white/[0.06] border-white/[0.14]'
-                          : 'bg-white/[0.02] border-white/[0.05]'
+                        isOverLimit
+                          ? 'bg-rose-500/[0.06] border-rose-500/35'
+                          : isHovered
+                            ? 'bg-white/[0.06] border-white/[0.14]'
+                            : 'bg-white/[0.02] border-white/[0.05]'
                       } ${isOpen ? 'sm:col-span-2' : ''}`}
                     >
                       <button
@@ -646,11 +676,11 @@ export default function DashboardPage() {
                           <div className="flex items-center gap-2 min-w-0">
                             <span
                               className="w-7 h-7 rounded-lg flex items-center justify-center text-sm shrink-0"
-                              style={{ backgroundColor: `${item.color}22` }}
+                              style={{ backgroundColor: `${isOverLimit ? '#f43f5e' : item.color}22` }}
                             >
                               {item.icon}
                             </span>
-                            <span className="text-xs sm:text-sm font-medium text-zinc-100 leading-tight">
+                            <span className="text-xs sm:text-sm font-medium text-zinc-100 leading-tight truncate">
                               {item.name}
                             </span>
                             {hasSubs && (
@@ -665,16 +695,42 @@ export default function DashboardPage() {
                             <span className="text-xs sm:text-sm font-semibold text-white tabular-nums">
                               {fmtEur(item.value)}
                             </span>
-                            <span className="ml-1.5 text-[11px] text-zinc-400 tabular-nums">{pct}%</span>
+                            {hasLimit ? (
+                              <span
+                                className={`ml-1.5 text-[11px] font-semibold tabular-nums ${
+                                  isOverLimit ? 'text-rose-400' : 'text-zinc-400'
+                                }`}
+                              >
+                                {budgetPct}%
+                              </span>
+                            ) : (
+                              <span className="ml-1.5 text-[11px] text-zinc-400 tabular-nums">
+                                {sharePct}%
+                              </span>
+                            )}
                           </div>
                         </div>
 
-                        <div className="mt-2 h-1 w-full rounded-full bg-white/[0.06] overflow-hidden">
+                        <div className="mt-2 h-1.5 w-full rounded-full bg-white/[0.06] overflow-hidden">
                           <div
                             className="h-full rounded-full transition-all duration-300"
-                            style={{ width: `${Math.max(pct, 3)}%`, backgroundColor: item.color }}
+                            style={{
+                              width: `${barWidth}%`,
+                              backgroundColor: isOverLimit ? '#f43f5e' : item.color,
+                            }}
                           />
                         </div>
+
+                        {hasLimit && (
+                          <div className="mt-1 flex items-center justify-between text-[10px] tabular-nums">
+                            <span className={isOverLimit ? 'text-rose-400 font-semibold' : 'text-zinc-400'}>
+                              {isOverLimit
+                                ? `Над бюджет (+${fmtEur(item.value - limitEur)})`
+                                : `Остават ${fmtEur(limitEur - item.value)}`}
+                            </span>
+                            <span className="text-zinc-500">План: {fmtEur(limitEur)}</span>
+                          </div>
+                        )}
                       </button>
 
                       {isOpen && hasSubs && (

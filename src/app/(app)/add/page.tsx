@@ -6,7 +6,6 @@ import Link from 'next/link';
 import {
   ArrowLeft,
   Plus,
-  Sparkles,
   CreditCard,
   Banknote,
   Ticket,
@@ -19,8 +18,8 @@ import {
   Trash2,
   Camera,
   Loader2,
-  Wand2,
   AlertTriangle,
+  FileText,
 } from 'lucide-react';
 import { createClient } from '@/lib/supabase/client';
 import { Account, Category, NoteSuggestion, Tag, fmtEur } from '@/lib/types';
@@ -664,14 +663,14 @@ export default function AddTransactionPage() {
             onClick={() => runAiParse({ text: aiInput.trim() })}
             className="inline-flex items-center gap-1 px-3.5 py-2.5 rounded-2xl bg-white/[0.08] hover:bg-white/[0.15] text-white text-xs font-semibold shrink-0 disabled:opacity-40 transition"
           >
-            <Wand2 className="w-3.5 h-3.5 text-emerald-400" />
             <span className="hidden sm:inline">AI Попълни</span>
+            <span className="sm:hidden">OK</span>
           </button>
         </div>
 
         {aiBanner && (
           <p className="text-xs text-emerald-300 flex items-center gap-1.5 pl-1">
-            <Sparkles className="w-3.5 h-3.5 shrink-0" />
+            <Check className="w-3.5 h-3.5 shrink-0" />
             {aiBanner}
           </p>
         )}
@@ -785,7 +784,7 @@ export default function AddTransactionPage() {
 
             <div className="relative">
               <div className="relative">
-                <Sparkles className="w-4 h-4 text-emerald-400/70 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <FileText className="w-4 h-4 text-zinc-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
                 <input
                   type="text"
                   placeholder={isSplit ? 'Търговец / Обща бележка (напр. DM, Lidl...)' : 'Бележка (напр. Лидл, Вода, Гориво...)'}

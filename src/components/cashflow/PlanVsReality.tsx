@@ -1,7 +1,7 @@
 'use client';
 
 import { useMemo, useState } from 'react';
-import { Sparkles, Check, AlertTriangle, CheckCircle2, RotateCcw, Filter } from 'lucide-react';
+import { Check, AlertTriangle, CheckCircle2, RotateCcw, Filter } from 'lucide-react';
 import { createClient } from '@/lib/supabase/client';
 import { Category, CategoryBudget, RecurringOccurrence, RecurringRule, fmtEur } from '@/lib/types';
 
@@ -369,7 +369,7 @@ export default function PlanVsReality({
             onClick={handleAutoFillFromHistory}
             className="inline-flex items-center gap-1.5 px-3 py-2 rounded-2xl bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/30 text-emerald-300 text-xs font-semibold transition"
           >
-            <Sparkles className="w-3.5 h-3.5" />
+            <RotateCcw className="w-3.5 h-3.5" />
             {autoFilling ? 'Изчисляване...' : 'Зареди 3м средно'}
           </button>
         </div>

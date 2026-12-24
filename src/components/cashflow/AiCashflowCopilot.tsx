@@ -1,7 +1,7 @@
 'use client';
 
 import { useState } from 'react';
-import { Sparkles, Send, Check, Loader2, Wand2 } from 'lucide-react';
+import { Send, Check, Loader2, Search } from 'lucide-react';
 import { fmtEur } from '@/lib/types';
 
 export type CopilotAction =
@@ -111,8 +111,8 @@ export default function AiCashflowCopilot({ context, onExecuteActions }: Props) 
     <div className="rounded-3xl bg-gradient-to-br from-violet-500/[0.09] via-[#101422] to-emerald-500/[0.06] border border-violet-400/25 p-5 space-y-3.5">
       <div className="flex items-center justify-between gap-2 flex-wrap">
         <div className="flex items-center gap-2">
-          <div className="w-8 h-8 rounded-xl bg-violet-500/20 flex items-center justify-center">
-            <Sparkles className="w-4 h-4 text-violet-300" />
+          <div className="w-8 h-8 rounded-xl bg-white/[0.06] flex items-center justify-center">
+            <Search className="w-4 h-4 text-zinc-300" />
           </div>
           <div>
             <h2 className="text-sm font-bold text-white">AI Cash Flow Copilot</h2>
@@ -157,7 +157,7 @@ export default function AiCashflowCopilot({ context, onExecuteActions }: Props) 
             onClick={() => ask(qp)}
             className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-white/[0.04] hover:bg-white/[0.08] border border-white/[0.07] text-[11px] text-zinc-300 transition"
           >
-            <Wand2 className="w-3 h-3 text-violet-400" /> {qp}
+            {qp}
           </button>
         ))}
       </div>

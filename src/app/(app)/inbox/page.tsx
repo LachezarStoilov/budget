@@ -15,7 +15,6 @@ import {
   Tag as TagIcon,
   Calendar,
   CreditCard,
-  Sparkles,
   CheckCircle2,
   Clock,
   Plus,
@@ -511,7 +510,7 @@ export default function InboxPage() {
                             : 'bg-rose-500/15 text-rose-300 border border-rose-500/30'
                         }`}
                       >
-                        <Sparkles className="w-3 h-3" />
+                        <Mail className="w-3 h-3" />
                         {draft.type === 'income' ? 'Приход от имейл' : 'Разход от имейл'}
                       </span>
 
