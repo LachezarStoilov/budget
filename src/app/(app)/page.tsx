@@ -124,6 +124,7 @@ export default function DashboardPage() {
           .lt('occurred_at', endIso)
           .in('type', ['expense', 'income'])
           .order('occurred_at', { ascending: false })
+          .order('id', { ascending: false })
           .range(from, from + PAGE - 1);
 
         if (error || !data) break;

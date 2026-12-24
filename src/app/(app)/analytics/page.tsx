@@ -18,7 +18,10 @@ import { Category, fmtEur } from '@/lib/types';
 
 const BG_MONTHS_SHORT = ['Яну', 'Фев', 'Мар', 'Апр', 'Май', 'Юни', 'Юли', 'Авг', 'Сеп', 'Окт', 'Ное', 'Дек'];
 
+type CatRangeMode = 'all' | '12m' | 'year';
+
 interface AnalyticTx {
+  id: string;
   occurred_at: string;
   type: string;
   amount_eur: number;
@@ -26,21 +29,45 @@ interface AnalyticTx {
   note: string | null;
 }
 
+interface CatHistoryTx {
+  id: string;
+  occurred_at: string;
+  amount_eur: number;
+}
+
+function monthKey(y: number, m: number) {
+  return `${y}-${String(m + 1).padStart(2, '0')}`;
+}
+
+function monthLabel(y: number, m: number, includeYear: boolean) {
+  return includeYear ? `${BG_MONTHS_SHORT[m]} ${String(y).slice(-2)}` : BG_MONTHS_SHORT[m];
+}
+
 export default function AnalyticsPage() {
   const supabase = useMemo(() => createClient(), []);
   const [year, setYear] = useState<number | null>(null);
+  const [nowDate, setNowDate] = useState<{ y: number; m: number } | null>(null);
+
   const [selectedCatId, setSelectedCatId] = useState('');
+  const [catRange, setCatRange] = useState<CatRangeMode>('all');
+
   const [categories, setCategories] = useState<Category[]>([]);
   const [txs, setTxs] = useState<AnalyticTx[]>([]);
   const [loading, setLoading] = useState(true);
+
+  const [catHistoryTxs, setCatHistoryTxs] = useState<CatHistoryTx[]>([]);
+  const [catHistoryLoading, setCatHistoryLoading] = useState(false);
 
   const [auditText, setAuditText] = useState<string | null>(null);
   const [auditLoading, setAuditLoading] = useState(false);
 
   useEffect(() => {
-    setYear(new Date().getFullYear());
+    const now = new Date();
+    setYear(now.getFullYear());
+    setNowDate({ y: now.getFullYear(), m: now.getMonth() });
   }, []);
 
+  // Зареждане на категории + транзакции за YoY (year - 1 и year) със стабилна пагинация
   useEffect(() => {
     if (!year) return;
     let active = true;
@@ -58,10 +85,12 @@ export default function AnalyticsPage() {
       while (true) {
         const { data, error } = await supabase
           .from('transactions')
-          .select('occurred_at, type, amount_eur, category_id, note')
+          .select('id, occurred_at, type, amount_eur, category_id, note')
           .gte('occurred_at', startIso)
           .lt('occurred_at', endIso)
           .in('type', ['expense', 'income'])
+          .order('occurred_at', { ascending: true })
+          .order('id', { ascending: true })
           .range(from, from + 999);
         if (error || !data || data.length === 0) break;
         all.push(...(data as AnalyticTx[]));
@@ -81,22 +110,83 @@ export default function AnalyticsPage() {
   }, [year, supabase]);
 
   const catById = useMemo(() => new Map(categories.map((c) => [c.id, c])), [categories]);
-  const parentExpenseCats = useMemo(
-    () => categories.filter((c) => !c.parent_id && c.type === 'expense' && !c.is_archived),
-    [categories]
-  );
+
+  const { expenseGroups, incomeCats } = useMemo(() => {
+    const active = categories.filter((c) => !c.is_archived);
+    const expenseParents = active.filter((c) => !c.parent_id && c.type === 'expense');
+    const childrenByParent = new Map<string, Category[]>();
+    for (const c of active) {
+      if (c.parent_id && c.type === 'expense') {
+        const list = childrenByParent.get(c.parent_id) ?? [];
+        list.push(c);
+        childrenByParent.set(c.parent_id, list);
+      }
+    }
+    const groups = expenseParents.map((p) => ({
+      parent: p,
+      children: childrenByParent.get(p.id) ?? [],
+    }));
+    const incomes = active.filter((c) => !c.parent_id && c.type === 'income');
+    return { expenseGroups: groups, incomeCats: incomes };
+  }, [categories]);
 
   useEffect(() => {
-    if (!selectedCatId && parentExpenseCats.length > 0) {
-      setSelectedCatId(parentExpenseCats[0].id);
+    if (!selectedCatId && expenseGroups.length > 0) {
+      setSelectedCatId(expenseGroups[0].parent.id);
     }
-  }, [parentExpenseCats, selectedCatId]);
+  }, [expenseGroups, selectedCatId]);
 
+  // Зареждане на ЦЯЛАТА ИСТОРИЯ само за избраната категория (и подкатегориите ѝ, ако е главна)
+  useEffect(() => {
+    if (!selectedCatId || categories.length === 0) return;
+    let active = true;
+
+    const selectedCat = catById.get(selectedCatId);
+    if (!selectedCat) return;
+
+    const targetIds = selectedCat.parent_id
+      ? [selectedCat.id]
+      : [selectedCat.id, ...categories.filter((c) => c.parent_id === selectedCat.id).map((c) => c.id)];
+
+    const txType = selectedCat.type === 'income' ? 'income' : 'expense';
+
+    async function loadCatHistory() {
+      setCatHistoryLoading(true);
+      const all: CatHistoryTx[] = [];
+      let from = 0;
+
+      while (true) {
+        const { data, error } = await supabase
+          .from('transactions')
+          .select('id, occurred_at, amount_eur')
+          .eq('type', txType)
+          .in('category_id', targetIds)
+          .order('occurred_at', { ascending: true })
+          .order('id', { ascending: true })
+          .range(from, from + 999);
+
+        if (error || !data || data.length === 0) break;
+        all.push(...(data as CatHistoryTx[]));
+        if (data.length < 1000) break;
+        from += 1000;
+      }
+
+      if (!active) return;
+      setCatHistoryTxs(all);
+      setCatHistoryLoading(false);
+    }
+
+    loadCatHistory();
+    return () => {
+      active = false;
+    };
+  }, [selectedCatId, categories, catById, supabase]);
+
+  // Годишни данни (YoY, KPI, Топ 10)
   const data = useMemo(() => {
     if (!year) {
       return {
         yoyData: [],
-        catTrend: [],
         topNotes: [],
         curIncome: 0,
         curExpense: 0,
@@ -107,7 +197,6 @@ export default function AnalyticsPage() {
     }
 
     const yoy = BG_MONTHS_SHORT.map((label) => ({ label, current: 0, previous: 0 }));
-    const catTrend = BG_MONTHS_SHORT.map((label) => ({ label, value: 0 }));
     const notesMap = new Map<string, { label: string; total: number; count: number }>();
     const catCurMap = new Map<string, number>();
     const catPrevMap = new Map<string, number>();
@@ -138,10 +227,6 @@ export default function AnalyticsPage() {
         if (isInv) curInvestments += amt;
         yoy[m].current += amt;
         catCurMap.set(pName, (catCurMap.get(pName) ?? 0) + amt);
-
-        if (selectedCatId && (parent?.id === selectedCatId || tx.category_id === selectedCatId)) {
-          catTrend[m].value += amt;
-        }
 
         const cleanNote = (tx.note ?? '').trim();
         if (cleanNote.length >= 2 && amt > 0) {
@@ -174,10 +259,9 @@ export default function AnalyticsPage() {
     return {
       yoyData: yoy.map((x) => ({
         ...x,
-        current: Math.round(x.current),
-        previous: Math.round(x.previous),
+        current: Math.round(x.current * 100) / 100,
+        previous: Math.round(x.previous * 100) / 100,
       })),
-      catTrend: catTrend.map((x) => ({ ...x, value: Math.round(x.value) })),
       topNotes,
       curIncome,
       curExpense,
@@ -185,13 +269,98 @@ export default function AnalyticsPage() {
       prevExpense,
       catTotals,
     };
-  }, [txs, year, catById, selectedCatId]);
+  }, [txs, year, catById]);
 
-  const catMonthlyAvg = useMemo(() => {
-    const nonZero = data.catTrend.filter((x) => x.value > 0);
-    if (nonZero.length === 0) return 0;
-    return Math.round(nonZero.reduce((s, x) => s + x.value, 0) / nonZero.length);
-  }, [data.catTrend]);
+  // Серия за „Месечен тренд по категория“ (Цялата история / Последни 12 мес. / Само year)
+  const catTrendSeries = useMemo(() => {
+    if (!year || !nowDate) {
+      return {
+        points: [] as { key: string; label: string; value: number }[],
+        total: 0,
+        avg: 0,
+        maxPoint: null as { label: string; value: number } | null,
+      };
+    }
+
+    const byMonth = new Map<string, number>();
+    let firstY = nowDate.y;
+    let firstM = nowDate.m;
+    let lastY = nowDate.y;
+    let lastM = nowDate.m;
+    let hasAny = false;
+
+    for (const tx of catHistoryTxs) {
+      const d = new Date(tx.occurred_at);
+      const y = d.getFullYear();
+      const m = d.getMonth();
+      const k = monthKey(y, m);
+      byMonth.set(k, (byMonth.get(k) ?? 0) + Number(tx.amount_eur));
+
+      if (!hasAny) {
+        firstY = y;
+        firstM = m;
+        lastY = y;
+        lastM = m;
+        hasAny = true;
+      } else {
+        if (y < firstY || (y === firstY && m < firstM)) {
+          firstY = y;
+          firstM = m;
+        }
+        if (y > lastY || (y === lastY && m > lastM)) {
+          lastY = y;
+          lastM = m;
+        }
+      }
+    }
+
+    const points: { key: string; label: string; value: number }[] = [];
+
+    if (catRange === 'year') {
+      for (let m = 0; m < 12; m++) {
+        const k = monthKey(year, m);
+        const raw = byMonth.get(k) ?? 0;
+        points.push({ key: k, label: monthLabel(year, m, false), value: Math.round(raw * 100) / 100 });
+      }
+    } else if (catRange === '12m') {
+      for (let i = 11; i >= 0; i--) {
+        const d = new Date(nowDate.y, nowDate.m - i, 1);
+        const y = d.getFullYear();
+        const m = d.getMonth();
+        const k = monthKey(y, m);
+        const raw = byMonth.get(k) ?? 0;
+        points.push({ key: k, label: monthLabel(y, m, true), value: Math.round(raw * 100) / 100 });
+      }
+    } else if (hasAny) {
+      // От първата транзакция в категорията до по-късния от текущия месец или последната транзакция
+      const endY = lastY > nowDate.y || (lastY === nowDate.y && lastM > nowDate.m) ? lastY : nowDate.y;
+      const endM = lastY > nowDate.y || (lastY === nowDate.y && lastM > nowDate.m) ? lastM : nowDate.m;
+      let y = firstY;
+      let m = firstM;
+      while (y < endY || (y === endY && m <= endM)) {
+        const k = monthKey(y, m);
+        const raw = byMonth.get(k) ?? 0;
+        points.push({ key: k, label: monthLabel(y, m, true), value: Math.round(raw * 100) / 100 });
+        m += 1;
+        if (m > 11) {
+          m = 0;
+          y += 1;
+        }
+      }
+    }
+
+    const total = points.reduce((s, p) => s + p.value, 0);
+    const nonZero = points.filter((p) => p.value > 0);
+    const avg = nonZero.length > 0 ? total / nonZero.length : 0;
+    let maxPoint: { label: string; value: number } | null = null;
+    for (const p of points) {
+      if (p.value > 0 && (!maxPoint || p.value > maxPoint.value)) {
+        maxPoint = { label: p.label, value: p.value };
+      }
+    }
+
+    return { points, total, avg, maxPoint };
+  }, [catHistoryTxs, catRange, year, nowDate]);
 
   async function runAudit() {
     setAuditLoading(true);
@@ -226,6 +395,10 @@ export default function AnalyticsPage() {
     data.curIncome > 0
       ? Math.round(((data.curIncome - (data.curExpense - data.curInvestments)) / data.curIncome) * 100)
       : 0;
+
+  const selectedCat = selectedCatId ? catById.get(selectedCatId) : undefined;
+  const isIncomeSelected = selectedCat?.type === 'income';
+  const strokeColor = isIncomeSelected ? '#34d399' : '#38bdf8';
 
   return (
     <div className="space-y-6">
@@ -297,82 +470,171 @@ export default function AnalyticsPage() {
         </div>
       </div>
 
-      {/* YOY ГРАФИКА */}
+      {/* МЕСЕЧЕН ТРЕНД ПО КАТЕГОРИЯ (ЦЯЛАТА ИСТОРИЯ / 12М / ГОДИНА) */}
       <div className="rounded-3xl bg-white/[0.03] border border-white/[0.07] p-6 space-y-4">
-        <div className="flex items-center justify-between flex-wrap gap-2">
-          <h2 className="text-base font-semibold text-white flex items-center gap-2">
-            <BarChart3 className="w-4 h-4 text-emerald-400" />
-            Разходи: {year} спрямо {year ? year - 1 : ''} (YoY)
-          </h2>
-          <div className="flex items-center gap-3 text-xs text-zinc-400">
-            <span className="flex items-center gap-1.5">
-              <span className="w-2.5 h-2.5 rounded-full bg-emerald-400" /> {year}
-            </span>
-            <span className="flex items-center gap-1.5">
-              <span className="w-2.5 h-2.5 rounded-full bg-zinc-600" /> {year ? year - 1 : ''}
-            </span>
-          </div>
-        </div>
-
-        <div className="h-60">
-          <ResponsiveContainer width="100%" height="100%">
-            <BarChart data={data.yoyData} barGap={3}>
-              <CartesianGrid strokeDasharray="3 3" stroke="rgba(255,255,255,0.05)" vertical={false} />
-              <XAxis dataKey="label" tick={{ fill: '#a1a1aa', fontSize: 12 }} axisLine={false} tickLine={false} />
-              <YAxis hide />
-              <Tooltip
-                formatter={(v) => fmtEur(Number(v ?? 0))}
-                contentStyle={{ backgroundColor: '#12151f', border: '1px solid rgba(255,255,255,0.1)', borderRadius: 14 }}
-              />
-              <Bar dataKey="previous" name={String((year ?? 2026) - 1)} fill="#52525b" radius={[5, 5, 0, 0]} maxBarSize={16} />
-              <Bar dataKey="current" name={String(year ?? 2026)} fill="#34d399" radius={[5, 5, 0, 0]} maxBarSize={16} />
-            </BarChart>
-          </ResponsiveContainer>
-        </div>
-      </div>
-
-      {/* ТРЕНД ПО КАТЕГОРИЯ + ТОП 10 ТЪРГОВЦИ */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
-        <div className="lg:col-span-7 rounded-3xl bg-white/[0.03] border border-white/[0.07] p-6 space-y-4">
-          <div className="flex items-center justify-between gap-3 flex-wrap">
-            <div>
-              <h2 className="text-base font-semibold text-white flex items-center gap-2">
-                <TrendingUp className="w-4 h-4 text-sky-400" />
-                Месечен тренд по категория
-              </h2>
-              <p className="text-xs text-zinc-400">Средно: {fmtEur(catMonthlyAvg)} / мес.</p>
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+          <div>
+            <h2 className="text-base font-semibold text-white flex items-center gap-2">
+              <TrendingUp className="w-4 h-4 text-sky-400" />
+              История по категория
+            </h2>
+            <div className="mt-1 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-zinc-400">
+              <span>
+                Общо: <strong className="text-white tabular-nums">{fmtEur(catTrendSeries.total)}</strong>
+              </span>
+              <span>
+                Средно: <strong className="text-white tabular-nums">{fmtEur(catTrendSeries.avg)}</strong> / мес.
+              </span>
+              {catTrendSeries.maxPoint && (
+                <span>
+                  Пик:{' '}
+                  <strong className="text-white tabular-nums">
+                    {fmtEur(catTrendSeries.maxPoint.value)}
+                  </strong>{' '}
+                  ({catTrendSeries.maxPoint.label})
+                </span>
+              )}
+              {catTrendSeries.points.length > 0 && (
+                <span className="text-zinc-500">{catTrendSeries.points.length} мес.</span>
+              )}
             </div>
+          </div>
+
+          <div className="flex items-center gap-2 flex-wrap">
+            <div className="flex items-center bg-white/[0.04] border border-white/[0.08] rounded-xl p-0.5">
+              {(
+                [
+                  { id: 'all', label: 'Цялата история' },
+                  { id: '12m', label: '12 мес.' },
+                  { id: 'year', label: year ? String(year) : 'Година' },
+                ] as { id: CatRangeMode; label: string }[]
+              ).map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => setCatRange(opt.id)}
+                  className={`px-2.5 py-1.5 rounded-lg text-xs font-semibold transition ${
+                    catRange === opt.id ? 'bg-white text-zinc-950' : 'text-zinc-400 hover:text-white'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+
             <select
               value={selectedCatId}
               onChange={(e) => setSelectedCatId(e.target.value)}
-              className="rounded-xl bg-[#12151f] border border-white/[0.1] px-3 py-2 text-xs text-white"
+              className="rounded-xl bg-[#12151f] border border-white/[0.1] px-3 py-2 text-xs text-white max-w-full"
             >
-              {parentExpenseCats.map((c) => (
-                <option key={c.id} value={c.id}>
-                  {c.icon} {c.name}
-                </option>
-              ))}
+              <optgroup label="Разходи">
+                {expenseGroups.map(({ parent }) => (
+                  <option key={parent.id} value={parent.id}>
+                    {parent.icon} {parent.name}
+                  </option>
+                ))}
+              </optgroup>
+              {expenseGroups.some((g) => g.children.length > 0) && (
+                <optgroup label="Подкатегории">
+                  {expenseGroups.flatMap(({ parent, children }) =>
+                    children.map((sub) => (
+                      <option key={sub.id} value={sub.id}>
+                        {parent.icon} {parent.name} → {sub.name}
+                      </option>
+                    ))
+                  )}
+                </optgroup>
+              )}
+              {incomeCats.length > 0 && (
+                <optgroup label="Приходи">
+                  {incomeCats.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.icon} {c.name}
+                    </option>
+                  ))}
+                </optgroup>
+              )}
             </select>
           </div>
+        </div>
 
-          <div className="h-56">
+        <div className="h-64">
+          {catHistoryLoading ? (
+            <div className="h-full flex items-center justify-center text-xs text-zinc-400 gap-2">
+              <Loader2 className="w-4 h-4 animate-spin" />
+              Зареждане на историята…
+            </div>
+          ) : catTrendSeries.points.length === 0 ? (
+            <div className="h-full flex items-center justify-center text-xs text-zinc-500">
+              Няма транзакции за тази категория.
+            </div>
+          ) : (
             <ResponsiveContainer width="100%" height="100%">
-              <AreaChart data={data.catTrend}>
+              <AreaChart data={catTrendSeries.points}>
                 <defs>
                   <linearGradient id="catGrad" x1="0" y1="0" x2="0" y2="1">
-                    <stop offset="5%" stopColor="#38bdf8" stopOpacity={0.35} />
-                    <stop offset="95%" stopColor="#38bdf8" stopOpacity={0} />
+                    <stop offset="5%" stopColor={strokeColor} stopOpacity={0.35} />
+                    <stop offset="95%" stopColor={strokeColor} stopOpacity={0} />
                   </linearGradient>
                 </defs>
                 <CartesianGrid strokeDasharray="3 3" stroke="rgba(255,255,255,0.05)" vertical={false} />
-                <XAxis dataKey="label" tick={{ fill: '#a1a1aa', fontSize: 11 }} axisLine={false} tickLine={false} />
+                <XAxis
+                  dataKey="label"
+                  tick={{ fill: '#a1a1aa', fontSize: 11 }}
+                  axisLine={false}
+                  tickLine={false}
+                  minTickGap={18}
+                />
                 <YAxis hide />
                 <Tooltip
                   formatter={(v) => fmtEur(Number(v ?? 0))}
                   contentStyle={{ backgroundColor: '#12151f', border: '1px solid rgba(255,255,255,0.1)', borderRadius: 14 }}
                 />
-                <Area type="monotone" dataKey="value" name="Разход" stroke="#38bdf8" strokeWidth={2.5} fill="url(#catGrad)" />
+                <Area
+                  type="monotone"
+                  dataKey="value"
+                  name={isIncomeSelected ? 'Приход' : 'Разход'}
+                  stroke={strokeColor}
+                  strokeWidth={2.5}
+                  fill="url(#catGrad)"
+                />
               </AreaChart>
+            </ResponsiveContainer>
+          )}
+        </div>
+      </div>
+
+      {/* YOY ГРАФИКА + ТОП 10 ТЪРГОВЦИ */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+        <div className="lg:col-span-7 rounded-3xl bg-white/[0.03] border border-white/[0.07] p-6 space-y-4">
+          <div className="flex items-center justify-between flex-wrap gap-2">
+            <h2 className="text-base font-semibold text-white flex items-center gap-2">
+              <BarChart3 className="w-4 h-4 text-emerald-400" />
+              Разходи: {year} спрямо {year ? year - 1 : ''} (YoY)
+            </h2>
+            <div className="flex items-center gap-3 text-xs text-zinc-400">
+              <span className="flex items-center gap-1.5">
+                <span className="w-2.5 h-2.5 rounded-full bg-emerald-400" /> {year}
+              </span>
+              <span className="flex items-center gap-1.5">
+                <span className="w-2.5 h-2.5 rounded-full bg-zinc-600" /> {year ? year - 1 : ''}
+              </span>
+            </div>
+          </div>
+
+          <div className="h-60">
+            <ResponsiveContainer width="100%" height="100%">
+              <BarChart data={data.yoyData} barGap={3}>
+                <CartesianGrid strokeDasharray="3 3" stroke="rgba(255,255,255,0.05)" vertical={false} />
+                <XAxis dataKey="label" tick={{ fill: '#a1a1aa', fontSize: 12 }} axisLine={false} tickLine={false} />
+                <YAxis hide />
+                <Tooltip
+                  formatter={(v) => fmtEur(Number(v ?? 0))}
+                  contentStyle={{ backgroundColor: '#12151f', border: '1px solid rgba(255,255,255,0.1)', borderRadius: 14 }}
+                />
+                <Bar dataKey="previous" name={String((year ?? 2026) - 1)} fill="#52525b" radius={[5, 5, 0, 0]} maxBarSize={16} />
+                <Bar dataKey="current" name={String(year ?? 2026)} fill="#34d399" radius={[5, 5, 0, 0]} maxBarSize={16} />
+              </BarChart>
             </ResponsiveContainer>
           </div>
         </div>
