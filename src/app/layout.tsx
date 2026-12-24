@@ -34,7 +34,14 @@ export default function RootLayout({
   children: React.ReactNode;
 }>) {
   return (
-    <html lang="bg" className={`${inter.variable} bg-[#07080d] overflow-x-hidden`}>
+    <html lang="bg" suppressHydrationWarning className={`${inter.variable} bg-[#07080d] overflow-x-hidden`}>
+      <head>
+        <script
+          dangerouslySetInnerHTML={{
+            __html: `(function(){try{var t=localStorage.getItem('budgetflow-theme');if(t==='light'){document.documentElement.dataset.theme='light';var m=document.querySelector('meta[name="theme-color"]');if(m)m.setAttribute('content','#e8eaf2');}}catch(e){}})();`,
+          }}
+        />
+      </head>
       <body className="font-sans bg-[#07080d] text-zinc-100 antialiased selection:bg-emerald-500/30 overflow-x-hidden">
         <ServiceWorkerRegister />
         {children}

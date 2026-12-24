@@ -25,6 +25,7 @@
     -webkit-tap-highlight-color: transparent;
   }
 }
+
 /* Тъмен минималистичен scrollbar */
 ::-webkit-scrollbar {
   width: 6px;
@@ -39,4 +40,303 @@
 }
 ::-webkit-scrollbar-thumb:hover {
   background: rgba(255, 255, 255, 0.25);
+}
+
+/* ============================================================================
+   СВЕТЪЛ „SOFT FROSTED GLASS“ СКИН (html[data-theme="light"])
+   Оригиналният тъмен скин остава 100% непроменен!
+   ============================================================================ */
+html[data-theme="light"] {
+  --background: #e8eaf2;
+  --foreground: #111827;
+  color-scheme: light;
+}
+
+html[data-theme="light"],
+html[data-theme="light"] body,
+html[data-theme="light"] .bf-app-shell {
+  background-color: #e8eaf2 !important;
+  background-image:
+    radial-gradient(circle at 12% 8%, rgba(214, 194, 242, 0.48), transparent 44%),
+    radial-gradient(circle at 88% 14%, rgba(182, 216, 248, 0.52), transparent 46%),
+    radial-gradient(circle at 78% 88%, rgba(226, 200, 238, 0.42), transparent 48%),
+    linear-gradient(160deg, #edeff5 0%, #e4e8f1 55%, #e8e6f1 100%) !important;
+  background-attachment: fixed;
+  color: #111827 !important;
+}
+
+html[data-theme="light"] .bf-top-glow {
+  opacity: 0;
+}
+
+html[data-theme="light"] ::-webkit-scrollbar-thumb {
+  background: rgba(15, 23, 42, 0.16);
+}
+html[data-theme="light"] ::-webkit-scrollbar-thumb:hover {
+  background: rgba(15, 23, 42, 0.3);
+}
+
+html[data-theme="light"] .bf-mobile-header {
+  background: rgba(238, 240, 246, 0.82) !important;
+  border-color: rgba(15, 23, 42, 0.08) !important;
+}
+
+html[data-theme="light"] .bf-desktop-sidebar {
+  background: rgba(255, 255, 255, 0.7) !important;
+  border-color: rgba(255, 255, 255, 0.9) !important;
+  box-shadow: 4px 0 24px rgba(15, 23, 42, 0.04);
+}
+
+html[data-theme="light"] .bf-mobile-dock {
+  background: rgba(255, 255, 255, 0.88) !important;
+  border-color: rgba(255, 255, 255, 0.98) !important;
+  box-shadow: 0 12px 32px rgba(15, 23, 42, 0.12) !important;
+}
+
+html[data-theme="light"] .bf-nav-active {
+  background: #111827 !important;
+  color: #ffffff !important;
+  border-color: #111827 !important;
+  box-shadow: 0 6px 16px rgba(17, 24, 39, 0.16) !important;
+}
+html[data-theme="light"] .bf-nav-active,
+html[data-theme="light"] .bf-nav-active span,
+html[data-theme="light"] .bf-nav-active svg {
+  color: #ffffff !important;
+}
+
+/* Frosted Hero карти и тъмни hex градиенти */
+html[data-theme="light"] .bf-hero-card,
+html[data-theme="light"] [class*="from-[#"],
+html[data-theme="light"] [class*="via-[#"] {
+  background-image: linear-gradient(
+    135deg,
+    rgba(255, 255, 255, 0.84) 0%,
+    rgba(235, 222, 248, 0.56) 55%,
+    rgba(196, 225, 248, 0.56) 100%
+  ) !important;
+  background-color: rgba(255, 255, 255, 0.78) !important;
+  backdrop-filter: blur(20px);
+  -webkit-backdrop-filter: blur(20px);
+  border-color: rgba(255, 255, 255, 0.94) !important;
+  box-shadow: 0 10px 30px rgba(31, 41, 55, 0.06) !important;
+}
+
+/* Основни Frosted Glass карти */
+html[data-theme="light"] :is(
+  [class*="bg-white/[0.02]"],
+  [class*="bg-white/[0.03]"],
+  [class*="bg-white/[0.04]"],
+  [class*="bg-white/[0.05]"],
+  [class*="bg-white/[0.06]"],
+  [class*="bg-white/[0.07]"],
+  [class*="bg-white/[0.08]"],
+  [class*="bg-black/2"],
+  [class*="bg-black/3"],
+  [class*="bg-black/4"],
+  [class*="bg-zinc-900"],
+  [class*="bg-zinc-950"],
+  [class*="bg-[#0"],
+  [class*="bg-[#1"]
+):not(.bf-nav-active):not(.bf-keep-dark):not(.bf-hero-card) {
+  background-color: rgba(255, 255, 255, 0.74) !important;
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+  box-shadow: 0 6px 20px rgba(31, 41, 55, 0.04);
+}
+
+html[data-theme="light"] :is(
+  [class*="hover:bg-white/[0.04]"],
+  [class*="hover:bg-white/[0.05]"],
+  [class*="hover:bg-white/[0.06]"],
+  [class*="hover:bg-white/[0.08]"],
+  [class*="hover:bg-white/[0.1]"]
+):hover:not(.bf-nav-active) {
+  background-color: rgba(255, 255, 255, 0.92) !important;
+}
+
+html[data-theme="light"] :is(
+  [class*="border-white/[0.05]"],
+  [class*="border-white/[0.06]"],
+  [class*="border-white/[0.07]"],
+  [class*="border-white/[0.08]"],
+  [class*="border-white/[0.09]"],
+  [class*="border-white/10"],
+  [class*="border-zinc-800"],
+  [class*="border-zinc-700"]
+):not(.bf-nav-active) {
+  border-color: rgba(15, 23, 42, 0.08) !important;
+}
+
+html[data-theme="light"] .text-white:not(.bf-keep-white):not(.bg-rose-500):not(.bg-rose-600):not(.bg-violet-500):not(.bg-violet-600):not(.bg-indigo-500):not(.bg-indigo-600):not(.bg-purple-500):not(.bg-blue-500):not(.bg-sky-600):not(.bg-emerald-600),
+html[data-theme="light"] .text-zinc-100,
+html[data-theme="light"] .text-zinc-200 {
+  color: #111827 !important;
+}
+
+html[data-theme="light"] :is(
+  .bg-rose-500,
+  .bg-rose-600,
+  .bg-violet-500,
+  .bg-violet-600,
+  .bg-indigo-500,
+  .bg-indigo-600,
+  .bg-purple-500,
+  .bg-blue-500,
+  .bg-sky-600,
+  .bg-emerald-600
+).text-white,
+html[data-theme="light"] :is(
+  .bg-rose-500,
+  .bg-rose-600,
+  .bg-violet-500,
+  .bg-violet-600,
+  .bg-indigo-500,
+  .bg-indigo-600,
+  .bg-purple-500,
+  .bg-blue-500,
+  .bg-sky-600,
+  .bg-emerald-600
+).text-white * {
+  color: #ffffff !important;
+}
+
+html[data-theme="light"] .text-zinc-300 {
+  color: #334155 !important;
+}
+
+html[data-theme="light"] .text-zinc-400,
+html[data-theme="light"] .text-zinc-500 {
+  color: #64748b !important;
+}
+
+html[data-theme="light"] .hover\:text-white:hover,
+html[data-theme="light"] .hover\:text-zinc-100:hover {
+  color: #0f172a !important;
+}
+
+html[data-theme="light"] .bg-white.text-zinc-950 {
+  background-color: #111827 !important;
+  color: #ffffff !important;
+}
+html[data-theme="light"] .bg-white.text-zinc-950 * {
+  color: #ffffff !important;
+}
+
+html[data-theme="light"] .text-emerald-200,
+html[data-theme="light"] .text-emerald-300,
+html[data-theme="light"] .text-emerald-400 {
+  color: #047857 !important;
+}
+
+html[data-theme="light"] .text-rose-200,
+html[data-theme="light"] .text-rose-300,
+html[data-theme="light"] .text-rose-400 {
+  color: #be123c !important;
+}
+
+html[data-theme="light"] .text-amber-200,
+html[data-theme="light"] .text-amber-300,
+html[data-theme="light"] .text-amber-400 {
+  color: #b45309 !important;
+}
+
+html[data-theme="light"] .text-sky-200,
+html[data-theme="light"] .text-sky-300,
+html[data-theme="light"] .text-sky-400 {
+  color: #0369a1 !important;
+}
+
+html[data-theme="light"] .text-cyan-200,
+html[data-theme="light"] .text-cyan-300,
+html[data-theme="light"] .text-cyan-400 {
+  color: #0e7490 !important;
+}
+
+html[data-theme="light"] .text-teal-200,
+html[data-theme="light"] .text-teal-300,
+html[data-theme="light"] .text-teal-400 {
+  color: #0f766e !important;
+}
+
+html[data-theme="light"] .text-violet-200,
+html[data-theme="light"] .text-violet-300,
+html[data-theme="light"] .text-violet-400 {
+  color: #6d28d9 !important;
+}
+
+html[data-theme="light"] .text-purple-200,
+html[data-theme="light"] .text-purple-300,
+html[data-theme="light"] .text-purple-400 {
+  color: #7e22ce !important;
+}
+
+html[data-theme="light"] .text-indigo-200,
+html[data-theme="light"] .text-indigo-300,
+html[data-theme="light"] .text-indigo-400 {
+  color: #4338ca !important;
+}
+
+html[data-theme="light"] [class*="bg-emerald-500/[0.06]"],
+html[data-theme="light"] [class*="bg-emerald-500/10"],
+html[data-theme="light"] [class*="bg-emerald-500/15"] {
+  background-color: rgba(16, 185, 129, 0.1) !important;
+  border-color: rgba(16, 185, 129, 0.24) !important;
+}
+
+html[data-theme="light"] [class*="bg-rose-500/[0.06]"],
+html[data-theme="light"] [class*="bg-rose-500/10"],
+html[data-theme="light"] [class*="bg-rose-500/15"] {
+  background-color: rgba(244, 63, 94, 0.08) !important;
+  border-color: rgba(244, 63, 94, 0.22) !important;
+}
+
+html[data-theme="light"] [class*="bg-amber-500/10"],
+html[data-theme="light"] [class*="bg-amber-500/15"] {
+  background-color: rgba(245, 158, 11, 0.12) !important;
+  border-color: rgba(245, 158, 11, 0.28) !important;
+}
+
+html[data-theme="light"] [class*="bg-violet-500/10"],
+html[data-theme="light"] [class*="bg-violet-500/15"] {
+  background-color: rgba(139, 92, 246, 0.12) !important;
+  border-color: rgba(139, 92, 246, 0.3) !important;
+}
+
+html[data-theme="light"] input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not(.bg-transparent),
+html[data-theme="light"] select,
+html[data-theme="light"] textarea {
+  background-color: rgba(255, 255, 255, 0.9) !important;
+  color: #111827 !important;
+  border-color: rgba(15, 23, 42, 0.14) !important;
+}
+
+html[data-theme="light"] input.bg-transparent {
+  background-color: transparent !important;
+  color: #111827 !important;
+}
+
+html[data-theme="light"] input::placeholder,
+html[data-theme="light"] textarea::placeholder {
+  color: #94a3b8 !important;
+}
+
+html[data-theme="light"] .bg-gradient-to-r.from-emerald-500,
+html[data-theme="light"] .bg-gradient-to-br.from-emerald-400 {
+  box-shadow: 0 8px 20px rgba(16, 185, 129, 0.28) !important;
+}
+
+html[data-theme="light"] .recharts-default-tooltip {
+  background-color: rgba(255, 255, 255, 0.96) !important;
+  border-color: rgba(15, 23, 42, 0.1) !important;
+  color: #111827 !important;
+  box-shadow: 0 10px 25px rgba(15, 23, 42, 0.1) !important;
+}
+
+html[data-theme="light"] .recharts-cartesian-grid line {
+  stroke: rgba(15, 23, 42, 0.08) !important;
+}
+
+html[data-theme="light"] .recharts-text {
+  fill: #64748b !important;
 }

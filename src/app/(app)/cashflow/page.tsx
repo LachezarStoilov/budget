@@ -22,6 +22,7 @@ import {
   ChevronDown,
   FolderKanban,
   Link2,
+  Pencil,
 } from 'lucide-react';
 import {
   AreaChart,
@@ -109,6 +110,20 @@ export default function CashFlowPage() {
   const [loading, setLoading] = useState(true);
   const [toast, setToast] = useState<string | null>(null);
   const [reloadKey, setReloadKey] = useState(0);
+
+  // Модал за редакция на правило / кредит
+  const [editingRule, setEditingRule] = useState<RecurringRule | null>(null);
+  const [erName, setErName] = useState('');
+  const [erType, setErType] = useState<'expense' | 'income'>('expense');
+  const [erAmount, setErAmount] = useState('');
+  const [erDay, setErDay] = useState('15');
+  const [erEndDate, setErEndDate] = useState('');
+  const [erAccountId, setErAccountId] = useState('');
+  const [erCategoryId, setErCategoryId] = useState('');
+  const [erHasInstallments, setErHasInstallments] = useState(false);
+  const [erTotalInst, setErTotalInst] = useState('');
+  const [erPaidInst, setErPaidInst] = useState('0');
+  const [savingRuleEdit, setSavingRuleEdit] = useState(false);
 
   // Модал за свързване (Match) на планирано събитие с вече въведена транзакция
   const [matchingPlan, setMatchingPlan] = useState<CashflowPlan | null>(null);
@@ -1139,6 +1154,83 @@ export default function CashFlowPage() {
     return Math.round(diff * 100) / 100;
   }, [accounts, realBalances]);
 
+  function openEditRuleModal(r: RecurringRule) {
+    setEditingRule(r);
+    setErName(r.name);
+    setErType(r.type);
+    setErAmount(String(r.amount_eur));
+    setErDay(String(r.day_of_month));
+    setErEndDate(r.end_date ?? '');
+    setErAccountId(r.account_id ?? '');
+    setErCategoryId(r.category_id ?? '');
+    setErHasInstallments(r.total_installments != null && r.total_installments > 0);
+    setErTotalInst(r.total_installments != null ? String(r.total_installments) : '');
+    setErPaidInst(String(r.paid_installments ?? 0));
+  }
+
+  async function handleSaveEditRule(e: React.FormEvent) {
+    e.preventDefault();
+    if (!editingRule) return;
+    const amt = parseFloat(erAmount.replace(',', '.'));
+    const dayNum = Math.min(31, Math.max(1, parseInt(erDay, 10) || 1));
+    if (!erName.trim() || !amt || amt <= 0) return;
+
+    setSavingRuleEdit(true);
+    const totalInst =
+      erType === 'expense' && erHasInstallments ? Math.max(1, parseInt(erTotalInst, 10) || 1) : null;
+    const paidInst =
+      erType === 'expense' && erHasInstallments ? Math.max(0, parseInt(erPaidInst, 10) || 0) : 0;
+
+    const { error } = await supabase
+      .from('recurring_rules')
+      .update({
+        name: erName.trim(),
+        type: erType,
+        amount_eur: Math.round(amt * 100) / 100,
+        day_of_month: dayNum,
+        end_date: erEndDate || null,
+        account_id: erAccountId || null,
+        category_id: erCategoryId || null,
+        total_installments: totalInst,
+        paid_installments: paidInst,
+      })
+      .eq('id', editingRule.id);
+
+    if (error) {
+      alert('Грешка при редакция: ' + error.message);
+      setSavingRuleEdit(false);
+      return;
+    }
+
+    // Обновяваме и бъдещите неплатени падежи (scheduled), ако сумата или денят са променени
+    const scheduledForRule = occurrences.filter(
+      (o) => o.recurring_rule_id === editingRule.id && o.status === 'scheduled'
+    );
+    if (
+      scheduledForRule.length > 0 &&
+      (Math.abs(Number(editingRule.amount_eur) - amt) >= 0.005 || editingRule.day_of_month !== dayNum)
+    ) {
+      await Promise.all(
+        scheduledForRule.map((occ) => {
+          const [y, m] = occ.year_month.split('-').map(Number);
+          const nextDue = y && m ? clampDueDate(y, m - 1, dayNum) : occ.due_date;
+          return supabase
+            .from('recurring_occurrences')
+            .update({
+              expected_amount: Math.round(amt * 100) / 100,
+              due_date: nextDue,
+            })
+            .eq('id', occ.id);
+        })
+      );
+    }
+
+    setSavingRuleEdit(false);
+    setEditingRule(null);
+    notify('Правилото е обновено.');
+    setReloadKey((k) => k + 1);
+  }
+
   const pendingMobileOccurrences = currentMonthOccurrences.filter((o) => o.status === 'scheduled');
   const pendingMobilePlans = currentMonthPlans.filter((p) => !p.status || p.status === 'planned');
 
@@ -1894,13 +1986,23 @@ export default function CashFlowPage() {
                         )}
 
                         <div className="flex items-center justify-between pt-2 border-t border-white/[0.06]">
-                          <button
-                            type="button"
-                            onClick={() => handleToggleRule(r)}
-                            className="px-2.5 py-1 rounded-xl bg-white/[0.04] hover:bg-white/[0.08] text-xs text-zinc-400 hover:text-white"
-                          >
-                            {r.is_active ? 'Пауза' : 'Активирай'}
-                          </button>
+                          <div className="flex items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={() => openEditRuleModal(r)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl bg-white/[0.05] hover:bg-white/[0.1] text-xs text-zinc-200 hover:text-white transition"
+                            >
+                              <Pencil className="w-3 h-3 text-emerald-400" />
+                              Редактирай
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleToggleRule(r)}
+                              className="px-2.5 py-1 rounded-xl bg-white/[0.04] hover:bg-white/[0.08] text-xs text-zinc-400 hover:text-white"
+                            >
+                              {r.is_active ? 'Пауза' : 'Активирай'}
+                            </button>
+                          </div>
                           <button
                             type="button"
                             onClick={() => handleDeleteRule(r.id)}
@@ -2623,6 +2725,190 @@ export default function CashFlowPage() {
             >
               {closingMonth ? 'Приключване...' : `Приключи ${formatYearMonthBg(closeTargetYm)}`}
             </button>
+          </form>
+        </div>
+      )}
+      {/* МОДАЛ: РЕДАКЦИЯ НА ПРАВИЛО / КРЕДИТ */}
+      {editingRule && (
+        <div
+          className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4"
+          onClick={() => setEditingRule(null)}
+        >
+          <form
+            onSubmit={handleSaveEditRule}
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-lg rounded-3xl bg-[#10131d] border border-white/[0.1] p-6 space-y-4 shadow-2xl max-h-[90vh] overflow-y-auto"
+          >
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <Pencil className="w-4 h-4 text-emerald-400" />
+                <h3 className="text-base font-bold text-white">Редакция на правило / кредит</h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setEditingRule(null)}
+                className="p-1.5 rounded-xl text-zinc-400 hover:text-white hover:bg-white/[0.06]"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-2 bg-white/[0.04] p-1 rounded-2xl">
+              <button
+                type="button"
+                onClick={() => setErType('expense')}
+                className={`py-2 rounded-xl text-xs font-semibold ${
+                  erType === 'expense' ? 'bg-rose-500 text-white' : 'text-zinc-400'
+                }`}
+              >
+                Разход / Кредит
+              </button>
+              <button
+                type="button"
+                onClick={() => setErType('income')}
+                className={`py-2 rounded-xl text-xs font-semibold ${
+                  erType === 'income' ? 'bg-emerald-500 text-zinc-950' : 'text-zinc-400'
+                }`}
+              >
+                Редовен приход
+              </button>
+            </div>
+
+            <div>
+              <label className="text-[11px] text-zinc-400 block mb-1">Име</label>
+              <input
+                type="text"
+                required
+                value={erName}
+                onChange={(e) => setErName(e.target.value)}
+                className="w-full rounded-2xl bg-white/[0.04] border border-white/[0.08] px-3.5 py-2.5 text-sm text-white outline-none"
+              />
+            </div>
+
+            <div className="grid grid-cols-3 gap-2.5">
+              <div>
+                <label className="text-[11px] text-zinc-400 block mb-1">Сума (€)</label>
+                <input
+                  type="text"
+                  inputMode="decimal"
+                  required
+                  value={erAmount}
+                  onChange={(e) => setErAmount(e.target.value)}
+                  className="w-full rounded-xl bg-white/[0.04] border border-white/[0.08] px-3 py-2 text-xs text-white"
+                />
+              </div>
+              <div>
+                <label className="text-[11px] text-zinc-400 block mb-1">Падеж (ден)</label>
+                <input
+                  type="number"
+                  min={1}
+                  max={31}
+                  value={erDay}
+                  onChange={(e) => setErDay(e.target.value)}
+                  className="w-full rounded-xl bg-white/[0.04] border border-white/[0.08] px-3 py-2 text-xs text-white"
+                />
+              </div>
+              <div>
+                <label className="text-[11px] text-zinc-400 block mb-1">Срок до</label>
+                <input
+                  type="date"
+                  value={erEndDate}
+                  onChange={(e) => setErEndDate(e.target.value)}
+                  className="w-full rounded-xl bg-white/[0.04] border border-white/[0.08] px-2 py-2 text-[11px] text-white"
+                />
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="text-[11px] text-zinc-400 block mb-1">Категория</label>
+                <select
+                  value={erCategoryId}
+                  onChange={(e) => setErCategoryId(e.target.value)}
+                  className="w-full rounded-2xl bg-[#12151f] border border-white/[0.08] px-3 py-2.5 text-xs text-white"
+                >
+                  <option value="">Без категория</option>
+                  {categories
+                    .filter((c) => c.type === erType)
+                    .map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {catLabel(c)}
+                      </option>
+                    ))}
+                </select>
+              </div>
+              <div>
+                <label className="text-[11px] text-zinc-400 block mb-1">Сметка</label>
+                <select
+                  value={erAccountId}
+                  onChange={(e) => setErAccountId(e.target.value)}
+                  className="w-full rounded-2xl bg-[#12151f] border border-white/[0.08] px-3 py-2.5 text-xs text-white"
+                >
+                  <option value="">Без сметка</option>
+                  {accounts.map((a) => (
+                    <option key={a.id} value={a.id}>
+                      {a.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+
+            {erType === 'expense' && (
+              <div className="rounded-2xl bg-white/[0.02] border border-white/[0.06] p-3.5 space-y-3">
+                <label className="flex items-center justify-between text-xs text-zinc-200 cursor-pointer">
+                  <span>Брояч на вноски (напр. 13/20)</span>
+                  <input
+                    type="checkbox"
+                    checked={erHasInstallments}
+                    onChange={(e) => setErHasInstallments(e.target.checked)}
+                    className="accent-emerald-400 w-4 h-4"
+                  />
+                </label>
+                {erHasInstallments && (
+                  <div className="grid grid-cols-2 gap-3">
+                    <div>
+                      <label className="text-[11px] text-zinc-400 block mb-1">Платени</label>
+                      <input
+                        type="number"
+                        min={0}
+                        value={erPaidInst}
+                        onChange={(e) => setErPaidInst(e.target.value)}
+                        className="w-full rounded-xl bg-white/[0.05] border border-white/[0.08] px-3 py-2 text-xs text-white"
+                      />
+                    </div>
+                    <div>
+                      <label className="text-[11px] text-zinc-400 block mb-1">Общо вноски</label>
+                      <input
+                        type="number"
+                        min={1}
+                        required={erHasInstallments}
+                        value={erTotalInst}
+                        onChange={(e) => setErTotalInst(e.target.value)}
+                        className="w-full rounded-xl bg-white/[0.05] border border-white/[0.08] px-3 py-2 text-xs text-white"
+                      />
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+
+            <div className="flex gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setEditingRule(null)}
+                className="flex-1 py-3 rounded-2xl bg-white/[0.06] hover:bg-white/[0.1] text-zinc-200 font-semibold text-xs transition"
+              >
+                Откажи
+              </button>
+              <button
+                type="submit"
+                disabled={savingRuleEdit}
+                className="flex-1 py-3 rounded-2xl bg-emerald-500 hover:bg-emerald-400 text-zinc-950 font-bold text-xs disabled:opacity-50 transition"
+              >
+                {savingRuleEdit ? 'Записване...' : 'Запази промените'}
+              </button>
+            </div>
           </form>
         </div>
       )}

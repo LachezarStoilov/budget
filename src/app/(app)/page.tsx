@@ -409,7 +409,7 @@ export default function DashboardPage() {
 
       {/* HERO ROW */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
-        <div className="lg:col-span-5 relative overflow-hidden rounded-3xl bg-gradient-to-br from-[#131826] via-[#0e121d] to-[#0a0d14] border border-white/[0.08] p-6 shadow-xl">
+        <div className="bf-hero-card lg:col-span-5 relative overflow-hidden rounded-3xl bg-gradient-to-br from-[#131826] via-[#0e121d] to-[#0a0d14] border border-white/[0.08] p-6 shadow-xl">
           <div className="pointer-events-none absolute -right-12 -top-12 w-40 h-40 rounded-full bg-emerald-500/10 blur-2xl" />
           <div className="flex items-center justify-between">
             <span className="text-xs font-medium uppercase tracking-wider text-zinc-400">

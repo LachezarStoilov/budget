@@ -15,6 +15,7 @@ import {
 import { createClient } from '@/lib/supabase/client';
 import { Account, Category, Tag, fmtEur } from '@/lib/types';
 import BalanceEditModal from '@/components/BalanceEditModal';
+import ThemeToggle from '@/components/ThemeToggle';
 
 export default function SettingsPage() {
   const supabase = useMemo(() => createClient(), []);
@@ -222,6 +223,8 @@ export default function SettingsPage() {
           {errorMsg}
         </div>
       )}
+
+      <ThemeToggle />
 
       {loading ? (
         <div className="h-40 rounded-3xl bg-white/[0.03] animate-pulse" />
