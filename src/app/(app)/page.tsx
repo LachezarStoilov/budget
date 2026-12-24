@@ -30,7 +30,15 @@ import {
   CartesianGrid,
 } from 'recharts';
 import { createClient } from '@/lib/supabase/client';
-import { Account, Category, CategoryBudget, fmtEur } from '@/lib/types';
+import {
+  Account,
+  CashflowPlan,
+  Category,
+  CategoryBudget,
+  RecurringOccurrence,
+  RecurringRule,
+  fmtEur,
+} from '@/lib/types';
 import BalanceEditModal from '@/components/BalanceEditModal';
 
 const BG_MONTHS_SHORT = ['Яну', 'Фев', 'Мар', 'Апр', 'Май', 'Юни', 'Юли', 'Авг', 'Сеп', 'Окт', 'Ное', 'Дек'];
@@ -93,6 +101,9 @@ export default function DashboardPage() {
   const [accounts, setAccounts] = useState<Account[]>([]);
   const [categories, setCategories] = useState<Category[]>([]);
   const [budgets, setBudgets] = useState<CategoryBudget[]>([]);
+  const [recurringRules, setRecurringRules] = useState<RecurringRule[]>([]);
+  const [recurringOccurrences, setRecurringOccurrences] = useState<RecurringOccurrence[]>([]);
+  const [monthPlans, setMonthPlans] = useState<CashflowPlan[]>([]);
   const [periodTxs, setPeriodTxs] = useState<TxRow[]>([]);
   const [prevPeriodTxs, setPrevPeriodTxs] = useState<TxRow[]>([]);
   const [trendTxs, setTrendTxs] = useState<TxRow[]>([]);
@@ -147,31 +158,38 @@ export default function DashboardPage() {
           : new Date(bounds.end.getFullYear(), bounds.end.getMonth() - 6, 1);
 
       const ym = `${anchorDate!.getFullYear()}-${String(anchorDate!.getMonth() + 1).padStart(2, '0')}`;
-      const [accRes, catRes, budRes, curData, prevData, trendData, recentRes] = await Promise.all([
-        supabase.from('account_balances').select('*').eq('is_archived', false).order('name'),
-        supabase.from('categories').select('*'),
-        supabase.from('category_budgets').select('*').in('year_month', ['DEFAULT', ym]),
-        fetchAllInRange(bounds.start.toISOString(), bounds.end.toISOString()),
-        fetchAllInRange(bounds.prevStart.toISOString(), bounds.prevEnd.toISOString()),
-        periodMode === 'ytd'
-          ? Promise.resolve<TxRow[] | null>(null)
-          : fetchAllInRange(trendStart.toISOString(), bounds.end.toISOString()),
-        supabase
-          .from('transactions')
-          .select(
-            'id, occurred_at, type, amount_eur, category_id, account_id, note, is_refund, transaction_tags(tags(id, name, color))'
-          )
-          .gte('occurred_at', bounds.start.toISOString())
-          .lt('occurred_at', bounds.end.toISOString())
-          .in('type', ['expense', 'income'])
-          .order('occurred_at', { ascending: false })
-          .limit(8),
-      ]);
+      const [accRes, catRes, budRes, rulesRes, occRes, plansRes, curData, prevData, trendData, recentRes] =
+        await Promise.all([
+          supabase.from('account_balances').select('*').eq('is_archived', false).order('name'),
+          supabase.from('categories').select('*'),
+          supabase.from('category_budgets').select('*').in('year_month', ['DEFAULT', ym]),
+          supabase.from('recurring_rules').select('*').eq('is_active', true).eq('type', 'expense'),
+          supabase.from('recurring_occurrences').select('*').eq('year_month', ym),
+          supabase.from('cashflow_plans').select('*').eq('year_month', ym).eq('type', 'expense'),
+          fetchAllInRange(bounds.start.toISOString(), bounds.end.toISOString()),
+          fetchAllInRange(bounds.prevStart.toISOString(), bounds.prevEnd.toISOString()),
+          periodMode === 'ytd'
+            ? Promise.resolve<TxRow[] | null>(null)
+            : fetchAllInRange(trendStart.toISOString(), bounds.end.toISOString()),
+          supabase
+            .from('transactions')
+            .select(
+              'id, occurred_at, type, amount_eur, category_id, account_id, note, is_refund, transaction_tags(tags(id, name, color))'
+            )
+            .gte('occurred_at', bounds.start.toISOString())
+            .lt('occurred_at', bounds.end.toISOString())
+            .in('type', ['expense', 'income'])
+            .order('occurred_at', { ascending: false })
+            .limit(8),
+        ]);
 
       if (!active) return;
       if (accRes.data) setAccounts(accRes.data as Account[]);
       if (catRes.data) setCategories(catRes.data as Category[]);
       if (budRes.data) setBudgets(budRes.data as CategoryBudget[]);
+      if (rulesRes.data) setRecurringRules(rulesRes.data as RecurringRule[]);
+      if (occRes.data) setRecurringOccurrences(occRes.data as RecurringOccurrence[]);
+      if (plansRes.data) setMonthPlans(plansRes.data as CashflowPlan[]);
       setPeriodTxs(curData);
       setPrevPeriodTxs(prevData);
       setTrendTxs(periodMode === 'ytd' ? curData : trendData ?? []);
@@ -192,11 +210,20 @@ export default function DashboardPage() {
     [anchorDate, periodMode]
   );
 
-  // Планиран бюджет по родителска категория (DEFAULT + override за конкретния месец)
+  // Планиран бюджет по родителска категория:
+  // 1) category_budgets (променливи лимити DEFAULT + override за месеца)
+  // 2) recurring_rules / recurring_occurrences (ипотеки, кредити, лизинг, фиксирани)
+  // 3) cashflow_plans (еднократни планирани разходи за месеца)
   const budgetByParent = useMemo(() => {
     const map = new Map<string, number>();
     if (!anchorDate || periodMode !== 'month') return map;
-    const ym = `${anchorDate.getFullYear()}-${String(anchorDate.getMonth() + 1).padStart(2, '0')}`;
+    const y = anchorDate.getFullYear();
+    const m = anchorDate.getMonth();
+    const ym = `${y}-${String(m + 1).padStart(2, '0')}`;
+    const monthStartStr = `${ym}-01`;
+    const lastDay = new Date(y, m + 1, 0).getDate();
+    const monthEndStr = `${ym}-${String(lastDay).padStart(2, '0')}`;
+
     const defaults = new Map<string, number>();
     const monthOvs = new Map<string, number>();
 
@@ -208,8 +235,38 @@ export default function DashboardPage() {
     }
     for (const [k, v] of defaults) map.set(k, v);
     for (const [k, v] of monthOvs) map.set(k, v);
+
+    const occByRule = new Map<string, RecurringOccurrence>();
+    for (const occ of recurringOccurrences) {
+      occByRule.set(occ.recurring_rule_id, occ);
+    }
+
+    for (const r of recurringRules) {
+      if (!r.category_id) continue;
+      if (r.start_date && r.start_date > monthEndStr) continue;
+      if (r.end_date && r.end_date < monthStartStr) continue;
+      const occ = occByRule.get(r.id);
+      if (occ && occ.status === 'skipped') continue;
+
+      const amt = occ ? Number(occ.expected_amount) : Number(r.amount_eur);
+      if (!amt || amt <= 0) continue;
+
+      const cat = catById.get(r.category_id);
+      const pId = cat?.parent_id ?? r.category_id;
+      map.set(pId, (map.get(pId) ?? 0) + amt);
+    }
+
+    for (const p of monthPlans) {
+      if (!p.category_id || p.status === 'skipped') continue;
+      const amt = Number(p.amount_eur);
+      if (!amt || amt <= 0) continue;
+      const cat = catById.get(p.category_id);
+      const pId = cat?.parent_id ?? p.category_id;
+      map.set(pId, (map.get(pId) ?? 0) + amt);
+    }
+
     return map;
-  }, [budgets, catById, anchorDate, periodMode]);
+  }, [budgets, recurringRules, recurringOccurrences, monthPlans, catById, anchorDate, periodMode]);
 
   const analytics = useMemo(() => {
     if (!anchorDate || !bounds) {
