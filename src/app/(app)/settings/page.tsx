@@ -11,6 +11,7 @@ import {
   Wallet,
   Trash2,
   Pencil,
+  X,
 } from 'lucide-react';
 import { createClient } from '@/lib/supabase/client';
 import { Account, Category, Tag, fmtEur } from '@/lib/types';
@@ -29,6 +30,14 @@ export default function SettingsPage() {
   const [toast, setToast] = useState<string | null>(null);
 
   const [editingAccount, setEditingAccount] = useState<Account | null>(null);
+
+  // Редакция на категория
+  const [editingCat, setEditingCat] = useState<Category | null>(null);
+  const [editCatName, setEditCatName] = useState('');
+  const [editCatIcon, setEditCatIcon] = useState('📁');
+  const [editCatColor, setEditCatColor] = useState('#10b981');
+  const [editCatParentId, setEditCatParentId] = useState('');
+  const [savingCatEdit, setSavingCatEdit] = useState(false);
 
   // Нова категория
   const [newName, setNewName] = useState('');
@@ -153,6 +162,36 @@ export default function SettingsPage() {
     const { error } = await supabase.rpc('delete_empty_category', { p_category_id: cat.id });
     if (error) return setErrorMsg(error.message);
     notify(`Категория "${cat.name}" е изтрита окончателно.`);
+    reload();
+  }
+
+  function openEditCategory(cat: Category) {
+    setEditingCat(cat);
+    setEditCatName(cat.name);
+    setEditCatIcon(cat.icon || '📁');
+    setEditCatColor(cat.color || '#10b981');
+    setEditCatParentId(cat.parent_id ?? '');
+  }
+
+  async function handleSaveEditCategory(e: React.FormEvent) {
+    e.preventDefault();
+    if (!editingCat || !editCatName.trim()) return;
+    setSavingCatEdit(true);
+    const parent = editCatParentId ? categories.find((p) => p.id === editCatParentId) : null;
+    const { error } = await supabase
+      .from('categories')
+      .update({
+        name: editCatName.trim(),
+        icon: editCatIcon.trim() || (parent ? parent.icon : '📁'),
+        color: editCatColor || (parent ? parent.color : '#10b981'),
+        parent_id: editCatParentId || null,
+      })
+      .eq('id', editingCat.id);
+    setSavingCatEdit(false);
+
+    if (error) return setErrorMsg('Грешка при редакция: ' + error.message);
+    setEditingCat(null);
+    notify('Категорията е обновена.');
     reload();
   }
 
@@ -501,6 +540,14 @@ export default function SettingsPage() {
                       <p className="text-[11px] text-zinc-500">{cnt} транзакции</p>
                     </div>
                     <div className="flex items-center gap-1 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => openEditCategory(c)}
+                        title="Редактирай име, икона или цвят"
+                        className="p-1.5 rounded-lg text-zinc-500 hover:text-emerald-400 hover:bg-emerald-500/10 transition"
+                      >
+                        <Pencil className="w-3.5 h-3.5" />
+                      </button>
                       {canHardDelete ? (
                         <button
                           type="button"
@@ -578,6 +625,96 @@ export default function SettingsPage() {
             reload();
           }}
         />
+      )}
+
+      {/* МОДАЛ ЗА РЕДАКЦИЯ НА КАТЕГОРИЯ */}
+      {editingCat && (
+        <div
+          className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4"
+          onClick={() => setEditingCat(null)}
+        >
+          <form
+            onSubmit={handleSaveEditCategory}
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-md rounded-3xl bg-[#10131d] border border-white/[0.1] p-6 space-y-4 shadow-2xl"
+          >
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <Pencil className="w-4 h-4 text-emerald-400" />
+                <h3 className="text-base font-bold text-white">Редакция на категория</h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setEditingCat(null)}
+                className="p-1.5 rounded-xl text-zinc-400 hover:text-white hover:bg-white/[0.06]"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="flex gap-2">
+              <input
+                type="text"
+                value={editCatIcon}
+                onChange={(e) => setEditCatIcon(e.target.value)}
+                title="Икона (емоджи)"
+                className="w-14 text-center rounded-2xl bg-white/[0.04] border border-white/[0.08] py-2.5 text-lg"
+              />
+              <input
+                type="text"
+                required
+                value={editCatName}
+                onChange={(e) => setEditCatName(e.target.value)}
+                placeholder="Име на категорията"
+                className="flex-1 rounded-2xl bg-white/[0.04] border border-white/[0.08] px-3.5 py-2.5 text-sm text-white outline-none"
+              />
+              <input
+                type="color"
+                value={editCatColor}
+                onChange={(e) => setEditCatColor(e.target.value)}
+                title="Цвят"
+                className="w-12 h-11 rounded-2xl bg-transparent border border-white/[0.08] cursor-pointer p-1"
+              />
+            </div>
+
+            {!hasChildren(editingCat.id) && (
+              <div>
+                <label className="text-xs text-zinc-400 block mb-1">Главна категория (родител)</label>
+                <select
+                  value={editCatParentId}
+                  onChange={(e) => setEditCatParentId(e.target.value)}
+                  className="w-full rounded-2xl bg-[#12151f] border border-white/[0.08] px-3.5 py-2.5 text-sm text-white outline-none"
+                >
+                  <option value="">Главна категория (без родител)</option>
+                  {activeCategories
+                    .filter((p) => !p.parent_id && p.type === editingCat.type && p.id !== editingCat.id)
+                    .map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.icon} {p.name}
+                      </option>
+                    ))}
+                </select>
+              </div>
+            )}
+
+            <div className="flex gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setEditingCat(null)}
+                className="flex-1 py-2.5 rounded-2xl bg-white/[0.06] hover:bg-white/[0.1] text-zinc-200 font-semibold text-xs transition"
+              >
+                Откажи
+              </button>
+              <button
+                type="submit"
+                disabled={savingCatEdit}
+                className="flex-1 py-2.5 rounded-2xl bg-emerald-500 hover:bg-emerald-400 text-zinc-950 font-bold text-xs disabled:opacity-50 transition"
+              >
+                {savingCatEdit ? 'Записване...' : 'Запази'}
+              </button>
+            </div>
+          </form>
+        </div>
       )}
     </div>
   );

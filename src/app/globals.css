@@ -94,15 +94,17 @@ html[data-theme="light"] .bf-mobile-dock {
 }
 
 html[data-theme="light"] .bf-nav-active {
-  background: #111827 !important;
-  color: #ffffff !important;
-  border-color: #111827 !important;
-  box-shadow: 0 6px 16px rgba(17, 24, 39, 0.16) !important;
+  background: rgba(16, 185, 129, 0.14) !important;
+  color: #065f46 !important;
+  border-color: rgba(16, 185, 129, 0.34) !important;
+  box-shadow: 0 4px 12px rgba(16, 185, 129, 0.1) !important;
 }
 html[data-theme="light"] .bf-nav-active,
-html[data-theme="light"] .bf-nav-active span,
+html[data-theme="light"] .bf-nav-active span {
+  color: #065f46 !important;
+}
 html[data-theme="light"] .bf-nav-active svg {
-  color: #ffffff !important;
+  color: #059669 !important;
 }
 
 /* Frosted Hero карти и тъмни hex градиенти */
